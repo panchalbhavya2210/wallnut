@@ -8,10 +8,10 @@ import { useSettingsStore } from '@/stores/settings.store';
 import { AppText } from './ui/text';
 
 /**
- * Numeric keypad for the quick-add flow. The amount is the visual focus of the
- * screen; digits append to a string that is parsed into integer minor units.
- * Amount is the visual focus; digits append to a string that is parsed into
- * integer minor units by the caller.
+ * Numeric keypad for the quick-add flow (DESIGN.md §08): three equal columns,
+ * 8 dp gaps, 52 dp minimum key height, a labeled delete key and one numeric
+ * input surface at a time. Digits append to a string parsed into integer minor
+ * units by the caller.
  */
 
 export interface AmountKeypadProps {
@@ -21,20 +21,21 @@ export interface AmountKeypadProps {
   hapticsEnabled?: boolean;
 }
 
-const KEYS: (string | 'backspace')[] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'backspace'];
+const ROWS: (string | 'backspace')[][] = [
+  ['1', '2', '3'],
+  ['4', '5', '6'],
+  ['7', '8', '9'],
+  ['.', '0', 'backspace'],
+];
 
-async function tapFeedback(enabled: boolean) {
+function tapFeedback(enabled: boolean) {
   if (!enabled) return;
-  try {
-    await Haptics.selectionAsync();
-  } catch {
-    // Haptics are unavailable on some platforms (web) — never block input.
-  }
+  Haptics.selectionAsync().catch(() => undefined);
 }
 
 export function AmountKeypad({ value, onChange, onSubmit, hapticsEnabled = true }: AmountKeypadProps) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
 
   const press = (key: string | 'backspace') => {
     void tapFeedback(hapticsEnabled && !theme.motion.reduceMotion);
@@ -47,44 +48,54 @@ export function AmountKeypad({ value, onChange, onSubmit, hapticsEnabled = true 
       onChange(value.length === 0 ? '0.' : `${value}.`);
       return;
     }
-    // Prevent more than two decimals.
+    // Prevent more than two decimals and leading zeros like "007".
     const [, decimals] = value.split('.');
     if (decimals && decimals.length >= 2) return;
-    // Prevent leading zeros like "007".
     const next = value === '0' ? key : value + key;
     if (next.replace('.', '').length > 10) return;
     onChange(next);
   };
 
   return (
-    <View style={{ gap: theme.spacing.sm }}>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-        {KEYS.map((key) => (
-          <View key={key} style={{ width: '33.333%', padding: 3 }}>
-            <Pressable
-              onPress={() => press(key)}
-              onLongPress={key === 'backspace' ? () => onChange('') : undefined}
-              style={({ pressed }) => ({
-                height: 56,
-                borderRadius: theme.m3.shape.medium,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: pressed ? c.secondaryContainer : c.surfaceContainerHigh,
-              })}>
-              {key === 'backspace' ? (
-                <Ionicons name="backspace-outline" size={24} color={c.onSurfaceVariant} />
-              ) : (
-                <AppText variant="headlineSmall">{key}</AppText>
-              )}
-            </Pressable>
-          </View>
-        ))}
-      </View>
+    <View style={{ gap: d.space.related }}>
+      {ROWS.map((row, rowIndex) => (
+        <View key={rowIndex} style={{ flexDirection: 'row', gap: d.space.related }}>
+          {row.map((key) => {
+            const isDelete = key === 'backspace';
+            return (
+              <Pressable
+                key={key}
+                onPress={() => press(key)}
+                onLongPress={isDelete ? () => onChange('') : undefined}
+                accessibilityRole="button"
+                accessibilityLabel={isDelete ? 'Delete last digit' : key}
+                accessibilityHint={isDelete ? 'Long press to clear the amount' : undefined}
+                android_ripple={{ color: d.color.ripple }}
+                style={({ pressed }) => ({
+                  flex: 1,
+                  minHeight: 52,
+                  borderRadius: d.shape.input,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+                })}>
+                {isDelete ? (
+                  <Ionicons name="backspace-outline" size={d.size.iconRow} color={d.color.ink} />
+                ) : (
+                  <AppText variant="section" style={{ color: d.color.ink }}>
+                    {key}
+                  </AppText>
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      ))}
     </View>
   );
 }
 
-/** Renders "450.5" as a large, centered money display for the quick-add screen. */
+/** Renders "450.5" as the large, centered amount entry display for the composer. */
 export function AmountDisplay({
   value,
   currencySymbol,
@@ -99,9 +110,9 @@ export function AmountDisplay({
   onPress?: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const grouping = useSettingsStore((state) => state.general.numberGrouping);
-  const color =
-    tone === 'negative' ? theme.colors.negative : tone === 'positive' ? theme.colors.positive : theme.colors.text;
+  const color = tone === 'negative' ? d.color.expense : tone === 'positive' ? d.color.income : d.color.ink;
   const [whole, decimals] = (value || '0').split('.');
   // Group digits as they are typed (1,23,456.78) — the string stays clean for
   // the parser; only the display is formatted.
@@ -111,24 +122,21 @@ export function AmountDisplay({
     if (!Number.isFinite(numeric)) return whole;
     return numeric.toLocaleString(grouping === 'indian' ? 'en-IN' : 'en-US', { maximumFractionDigits: 0 });
   }, [whole, grouping]);
-
   return (
-    <Pressable onPress={onPress} disabled={!onPress} style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center' }}>
-      <AppText
-        variant={size === 'large' ? 'headline' : 'title'}
-        tone="secondary"
-        style={{ color, marginTop: size === 'large' ? 10 : 6, marginRight: 2 }}>
+    <Pressable
+      onPress={onPress}
+      disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityLabel={`${tone === 'negative' ? 'Minus ' : tone === 'positive' ? 'Plus ' : ''}${currencySymbol}${value || '0'}`}
+      style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'center', minHeight: size === 'large' ? 48 : 36 }}>
+      <AppText variant="metric" style={{ color, marginRight: d.space.micro }}>
         {currencySymbol}
       </AppText>
-      <AppText
-        variant={size === 'large' ? 'display' : 'headline'}
-        style={{ color, fontSize: size === 'large' ? 52 : 34, lineHeight: size === 'large' ? 58 : 40 }}>
+      <AppText variant={size === 'large' ? 'amountEntry' : 'metric'} style={{ color }}>
         {groupedWhole}
       </AppText>
       {value.includes('.') ? (
-        <AppText
-          variant={size === 'large' ? 'headline' : 'title'}
-          style={{ color, marginTop: size === 'large' ? 10 : 6 }}>
+        <AppText variant={size === 'large' ? 'amountEntry' : 'metric'} style={{ color }}>
           .{decimals ?? ''}
         </AppText>
       ) : null}

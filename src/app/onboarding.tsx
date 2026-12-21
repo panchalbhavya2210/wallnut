@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { Screen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
-import { Button, Chip } from '@/components/ui/controls';
+import { Button, Chip, ProgressBar } from '@/components/ui/controls';
+import { AppBar } from '@/components/ui/primitives';
+import { InfoBanner } from '@/components/ui/feedback';
 import { Field } from '@/components/ui/sheets';
 import { ACCOUNT_TYPE_LABELS, createAccount } from '@/services/accounts.service';
 import { seedDefaultCategories } from '@/services/categories.service';
@@ -23,6 +27,9 @@ import type { AccountType } from '@/db/schema';
  */
 export default function OnboardingScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
+  const insets = useSafeAreaInsets();
   const updateGeneral = useSettingsStore((state) => state.update);
   const userName = useSettingsStore((state) => state.general.userName);
   const currency = useSettingsStore((state) => state.general.currency);
@@ -33,8 +40,10 @@ export default function OnboardingScreen() {
   const [accountType, setAccountType] = useState<AccountType>('bank');
   const [openingBalance, setOpeningBalance] = useState('0');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const finish = async () => {
+    setError(null);
     setBusy(true);
     try {
       await seedDefaultCategories();
@@ -57,8 +66,10 @@ export default function OnboardingScreen() {
       }
       toast.success('Welcome to Wallnut');
       router.replace('/');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not finish setup');
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : 'Could not finish setup';
+      toast.error(caught instanceof Error ? caught.message : 'Could not finish setup');
+      setError(message);
       setBusy(false);
     }
   };
@@ -84,69 +95,147 @@ export default function OnboardingScreen() {
     />,
   ];
 
+  const goBack = () => {
+    if (busy || step === 0) return;
+    setError(null);
+    setStep(step - 1);
+  };
+
+  const goNext = () => {
+    if (busy) return;
+    setError(null);
+    if (step === steps.length - 1) void finish();
+    else setStep(step + 1);
+  };
+
   return (
     <Screen>
-      <View style={{ flex: 1, justifyContent: 'space-between', paddingVertical: theme.spacing.xxxl }}>
-        <View style={{ flex: 1, justifyContent: 'center', gap: theme.spacing.xxl }}>{steps[step]}</View>
-        <View style={{ gap: theme.spacing.md }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 6 }}>
-            {steps.map((_, index) => (
-              <View
-                key={index}
-                style={{
-                  width: index === step ? 18 : 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor: index === step ? theme.colors.accent.base : theme.colors.border,
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={{ flex: 1, width: '100%', maxWidth: 560, alignSelf: 'center' }}>
+          <AppBar
+            title="Set up Wallnut"
+            leading={
+              step > 0 ? (
+                <Pressable
+                  onPress={goBack}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  accessibilityLabel="Back"
+                  accessibilityState={{ disabled: busy }}
+                  android_ripple={{ color: d.color.ripple, borderless: true }}
+                  style={({ pressed }) => ({
+                    width: d.size.touchTarget,
+                    height: d.size.touchTarget,
+                    borderRadius: d.shape.input,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: pressed ? d.color.pressed : 'transparent',
+                    opacity: busy ? 0.38 : 1,
+                  })}>
+                  <Ionicons name="arrow-back" size={d.size.iconToolbar} color={d.color.ink} accessible={false} />
+                </Pressable>
+              ) : undefined
+            }
+          />
+
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{
+              paddingTop: d.space.block,
+              paddingBottom: d.space.section,
+              gap: layout.sectionGap,
+            }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}>
+            <View style={{ gap: d.space.related }}>
+              <AppText variant="action" style={{ color: d.color.mutedInk }}>
+                Step {step + 1} of {steps.length}
+              </AppText>
+              <ProgressBar progress={((step + 1) / steps.length) * 100} />
+            </View>
+
+            {steps[step]}
+          </ScrollView>
+
+          <View
+            style={{
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: d.color.divider,
+              paddingTop: d.space.item,
+              paddingBottom: Math.max(insets.bottom, d.space.item),
+              gap: d.space.related,
+            }}>
+            {error ? (
+              <View accessibilityRole="alert">
+                <InfoBanner
+                  tone="negative"
+                  title="Couldn’t finish setup"
+                  message={`${error} Your entries are still here — try again.`}
+                />
+              </View>
+            ) : null}
+
+            <Button
+              label={step === steps.length - 1 ? (busy ? 'Setting up…' : 'Start using Wallnut') : 'Continue'}
+              fullWidth
+              loading={busy}
+              onPress={goNext}
+            />
+
+            {step > 0 && step < steps.length - 1 ? (
+              <Button
+                label="Skip for now"
+                variant="ghost"
+                fullWidth
+                onPress={() => {
+                  setError(null);
+                  setStep(step + 1);
                 }}
               />
-            ))}
+            ) : null}
+
+            {step === steps.length - 1 ? (
+              <Button
+                label="Skip account"
+                variant="ghost"
+                fullWidth
+                disabled={busy}
+                onPress={() => {
+                  setAccountName('');
+                  void finish();
+                }}
+              />
+            ) : null}
           </View>
-          <Button
-            label={step === steps.length - 1 ? (busy ? 'Setting up…' : 'Start using Wallnut') : 'Continue'}
-            size="lg"
-            fullWidth
-            loading={busy}
-            onPress={() => {
-              if (step === steps.length - 1) void finish();
-              else setStep(step + 1);
-            }}
-          />
-          {step > 0 && step < steps.length - 1 ? (
-            <Button label="Skip for now" variant="ghost" onPress={() => setStep(step + 1)} />
-          ) : null}
-          {step === steps.length - 1 ? (
-            <Button label="Skip account" variant="ghost" disabled={busy} onPress={() => { setAccountName(''); void finish(); }} />
-          ) : null}
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Screen>
   );
 }
 
 function WelcomeStep() {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={{ alignItems: 'center', gap: theme.spacing.lg }}>
+    <View style={{ gap: d.space.item }}>
       <View
         style={{
-          width: 76,
-          height: 76,
-          borderRadius: theme.radius.xxl,
-          backgroundColor: theme.colors.accent.base,
+          width: d.size.ledgerIcon,
+          height: d.size.ledgerIcon,
+          borderRadius: d.shape.categoryTile,
+          backgroundColor: d.color.focal,
           alignItems: 'center',
           justifyContent: 'center',
         }}>
-        <AppText variant="headline" style={{ color: theme.colors.accent.on }}>
-          W
-        </AppText>
+        <Ionicons name="wallet-outline" size={d.size.iconRow} color={d.color.onFocal} accessible={false} />
       </View>
-      <View style={{ alignItems: 'center', gap: theme.spacing.sm }}>
-        <AppText variant="headline">Wallnut</AppText>
-        <AppText variant="body" tone="secondary" style={{ textAlign: 'center', maxWidth: 280 }}>
-          Your money. Your device. Private by default — nothing leaves this phone.
-        </AppText>
-      </View>
+      <AppText variant="title" style={{ color: d.color.ink }}>
+        Your money, private by default
+      </AppText>
+      <AppText variant="body" style={{ color: d.color.mutedInk }}>
+        Wallnut keeps your ledger on this device. Nothing leaves this phone unless you turn on an AI feature in
+        Settings.
+      </AppText>
     </View>
   );
 }
@@ -163,25 +252,39 @@ function CurrencyStep({
   onName: (name: string) => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={{ gap: theme.spacing.xl }}>
-      <View style={{ gap: theme.spacing.xs }}>
-        <AppText variant="title">Set your currency</AppText>
-        <AppText variant="bodySmall" tone="muted">
-          Everything is stored in integer minor units, so amounts round-trip exactly.
+    <View style={{ gap: d.space.section }}>
+      <View style={{ gap: d.space.tight }}>
+        <AppText variant="title" style={{ color: d.color.ink }}>
+          Set your currency
+        </AppText>
+        <AppText variant="body" style={{ color: d.color.mutedInk }}>
+          Amounts are stored exactly, so they round-trip without losing precision. You can change this later in
+          Settings.
         </AppText>
       </View>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm }}>
-        {(Object.keys(CURRENCIES) as CurrencyCode[]).map((code) => (
-          <Chip
-            key={code}
-            label={`${CURRENCIES[code].symbol} ${code}`}
-            selected={currency === code}
-            onPress={() => onCurrency(code)}
-          />
-        ))}
+
+      <View style={{ gap: d.space.block }}>
+        <View style={{ gap: d.space.item }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Currency
+          </AppText>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+            {(Object.keys(CURRENCIES) as CurrencyCode[]).map((code) => (
+              <Chip
+                key={code}
+                label={`${CURRENCIES[code].symbol} ${code}`}
+                selected={currency === code}
+                onPress={() => onCurrency(code)}
+                accessibilityLabel={`${CURRENCIES[code].name}, ${code}`}
+              />
+            ))}
+          </View>
+        </View>
+
+        <Field label="Your name (optional)" value={name} onChangeText={onName} placeholder="Used for the greeting only" />
       </View>
-      <Field label="Your name (optional)" value={name} onChangeText={onName} placeholder="Used for the greeting only" />
     </View>
   );
 }
@@ -204,47 +307,64 @@ function AccountStep({
   currencySymbol: string;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const types: AccountType[] = ['bank', 'cash', 'credit_card', 'savings'];
   return (
-    <View style={{ gap: theme.spacing.xl }}>
-      <View style={{ gap: theme.spacing.xs }}>
-        <AppText variant="title">Add your first account</AppText>
-        <AppText variant="bodySmall" tone="muted">
-          Balances are derived from your ledger, starting from this opening balance.
+    <View style={{ gap: d.space.section }}>
+      <View style={{ gap: d.space.tight }}>
+        <AppText variant="title" style={{ color: d.color.ink }}>
+          Add your first account
+        </AppText>
+        <AppText variant="body" style={{ color: d.color.mutedInk }}>
+          Balances are derived from your ledger, starting from this opening balance. You can add more accounts later.
         </AppText>
       </View>
-      <Field label="Account name" value={accountName} onChangeText={onAccountName} placeholder="e.g. Kotak Bank" />
-      <View style={{ gap: theme.spacing.sm }}>
-        <AppText variant="captionMedium" tone="secondary">
-          Account type
-        </AppText>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm }}>
-          {types.map((type) => (
-            <Chip key={type} label={ACCOUNT_TYPE_LABELS[type]} selected={accountType === type} onPress={() => onAccountType(type)} />
-          ))}
-        </View>
-      </View>
-      <Field
-        label="Opening balance"
-        value={openingBalance}
-        onChangeText={onOpeningBalance}
-        keyboardType="decimal-pad"
-        prefix={currencySymbol}
-        placeholder="0"
-        money
-      />
-      {Platform.OS === 'web' ? (
-        <View style={{ flexDirection: 'row', gap: theme.spacing.sm, alignItems: 'center' }}>
-          <Ionicons name="information-circle-outline" size={15} color={theme.colors.muted} />
-          <AppText variant="caption" tone="muted" style={{ flex: 1 }}>
-            Development note: in the browser the database lives in memory unless SharedArrayBuffer headers are active; the Android build persists normally.
+
+      <View style={{ gap: d.space.block }}>
+        <Field label="Account name" value={accountName} onChangeText={onAccountName} placeholder="e.g. Kotak Bank" />
+
+        <View style={{ gap: d.space.item }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Account type
           </AppText>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+            {types.map((type) => (
+              <Chip
+                key={type}
+                label={ACCOUNT_TYPE_LABELS[type]}
+                selected={accountType === type}
+                onPress={() => onAccountType(type)}
+              />
+            ))}
+          </View>
         </View>
-      ) : null}
+
+        <Field
+          label="Opening balance"
+          value={openingBalance}
+          onChangeText={onOpeningBalance}
+          keyboardType="decimal-pad"
+          prefix={currencySymbol}
+          placeholder="0"
+          money
+        />
+
+        {Platform.OS === 'web' ? (
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: d.space.related }}>
+            <Ionicons
+              name="information-circle-outline"
+              size={d.size.iconInline}
+              color={d.color.mutedInk}
+              accessible={false}
+              style={{ marginTop: 1 }}
+            />
+            <AppText variant="meta" style={{ color: d.color.mutedInk, flex: 1 }}>
+              Development note: in the browser the database lives in memory unless SharedArrayBuffer headers are
+              active; the Android build persists normally.
+            </AppText>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
-
-export const OnboardingStyles = StyleSheet.create({
-  hidden: { display: 'none' },
-});

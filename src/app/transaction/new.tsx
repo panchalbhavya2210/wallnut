@@ -5,11 +5,13 @@ import * as DocumentPicker from 'expo-document-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { IconName, Row } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, Chip, IconButton, SegmentedControl } from '@/components/ui/controls';
-import { BottomSheet, DatePickerSheet, Field, FormSheet, PickerSheet } from '@/components/ui/sheets';
+import { Field as InputField } from '@/components/ui/primitives';
+import { AmountField, BottomSheet, DatePickerSheet, Field, FormSheet, PickerSheet } from '@/components/ui/sheets';
 import { AmountDisplay, AmountKeypad } from '@/components/AmountKeypad';
 import { AmountCalculatorSheet } from '@/components/AmountCalculator';
 import { confirm } from '@/components/ui/confirm';
@@ -46,6 +48,8 @@ type ComposerType = 'expense' | 'income' | 'transfer';
 
 export default function TransactionComposer() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const insets = useSafeAreaInsets();
   const money = useMoney();
   const params = useLocalSearchParams<{ id?: string; type?: string; templateId?: string; amount?: string; accountId?: string; categoryId?: string; merchant?: string; to?: string; date?: string; notes?: string }>();
@@ -75,12 +79,17 @@ export default function TransactionComposer() {
   const [newTagName, setNewTagName] = useState('');
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [aiSuggestion, setAiSuggestion] = useState<CategorySuggestion | null>(null);
   const [aiSuggesting, setAiSuggesting] = useState(false);
   const [aiFillText, setAiFillText] = useState('');
   const [aiFilling, setAiFilling] = useState(false);
   const [loaded, setLoaded] = useState(!editingId);
+  /** Optional fields live under "More details"; revealed when editing populated data. */
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  /** One numeric input surface at a time: collapse the custom pad while typing text. */
+  const [textFocused, setTextFocused] = useState(false);
 
   const categoriesQuery = useQuery(() => listCategories(), []);
   const accountsQuery = useQuery(() => listSelectableAccounts(), []);
@@ -109,6 +118,16 @@ export default function TransactionComposer() {
       setIsReviewed(detail.isReviewed);
       if (detail.splits.length > 0) {
         setSplits(detail.splits.map((split) => ({ categoryId: split.categoryId, amount: split.amount, note: split.note })));
+      }
+      if (
+        detail.description ||
+        detail.reference ||
+        detail.notes ||
+        detail.tagIds.length > 0 ||
+        detail.splits.length > 0 ||
+        !detail.isReviewed
+      ) {
+        setDetailsOpen(true);
       }
       setLoaded(true);
     })();
@@ -172,6 +191,11 @@ export default function TransactionComposer() {
   }, [categoriesQuery.data, type]);
 
   const splitRemaining = amountMinor - splits.reduce((sum, split) => sum + Math.round(split.amount), 0);
+
+  // A failed save keeps the draft; clear the stale error once the user edits.
+  useEffect(() => {
+    setSaveError(null);
+  }, [type, amountText, accountId, transferAccountId, categoryId, merchant, date, notes, reference, description, isReviewed, splits]);
 
   // The suggestion belongs to the merchant/amount it was made for.
   useEffect(() => {
@@ -267,10 +291,12 @@ export default function TransactionComposer() {
     if (savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
+    setSaveError(null);
     try {
       if (amountMinor === 0) throw new Error('Enter an amount above zero.');
       if (!accountId) throw new Error('Choose an account.');
       if (type === 'transfer' && !transferAccountId) throw new Error('Choose the destination account.');
+      if (type === 'transfer' && accountId === transferAccountId) throw new Error('Choose two different accounts.');
       if (type === 'expense' && splits.length > 0 && splitRemaining !== 0) {
         throw new Error('Splits must add up to the total amount.');
       }
@@ -330,7 +356,10 @@ export default function TransactionComposer() {
       });
       router.back();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not save the transaction');
+      const message = error instanceof Error ? error.message : 'Could not save the transaction';
+      // Keep the draft and offer Retry in place (§08); never imply it saved.
+      setSaveError(message);
+      toast.error(message, { title: 'Not saved' });
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -380,55 +409,104 @@ export default function TransactionComposer() {
     }
   };
 
+  const detailsSummary = [
+    tagIds.length > 0 ? `${tagIds.length} tag${tagIds.length === 1 ? '' : 's'}` : null,
+    splits.length > 0 ? `${splits.length} split${splits.length === 1 ? '' : 's'}` : null,
+    pendingFiles.length > 0 ? `${pendingFiles.length} receipt${pendingFiles.length === 1 ? '' : 's'}` : null,
+    !isReviewed ? 'Needs review' : null,
+    description ? 'Description' : null,
+    reference ? 'Reference' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.background, paddingTop: insets.top }}>
-      {/* Header */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: theme.spacing.lg, paddingVertical: theme.spacing.sm }}>
-        <IconButton icon="close" size={44} onPress={() => router.back()} accessibilityLabel="Close" />
-        <AppText variant="titleLarge">{editingId ? 'Edit transaction' : 'New transaction'}</AppText>
+    <View style={{ flex: 1, backgroundColor: d.color.canvas, paddingTop: insets.top }}>
+      {/* Header: 56 dp bar, 48 dp leading close, 48 dp delete when editing */}
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: d.space.related,
+          minHeight: d.size.appBar,
+          paddingHorizontal: layout.gutter,
+        }}>
+        <Pressable
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+          style={({ pressed }) => ({
+            width: d.size.touchTarget,
+            height: d.size.touchTarget,
+            borderRadius: d.shape.input,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: pressed ? d.color.pressed : 'transparent',
+          })}>
+          <Ionicons name="close" size={d.size.iconToolbar} color={d.color.ink} />
+        </Pressable>
+        <AppText variant="title" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+          {editingId ? 'Edit transaction' : 'New transaction'}
+        </AppText>
         {editingId ? (
-          <IconButton icon="trash-outline" size={44} onPress={remove} color={theme.m3.color.error} accessibilityLabel="Delete" />
+          <Pressable
+            onPress={() => void remove()}
+            accessibilityRole="button"
+            accessibilityLabel="Delete"
+            style={({ pressed }) => ({
+              width: d.size.touchTarget,
+              height: d.size.touchTarget,
+              borderRadius: d.shape.input,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: pressed ? d.color.pressed : 'transparent',
+            })}>
+            <Ionicons name="trash-outline" size={d.size.iconToolbar} color={d.color.expense} />
+          </Pressable>
         ) : (
-          <View style={{ width: 44 }} />
+          <View style={{ width: d.size.touchTarget }} />
         )}
       </View>
 
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={{ paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.colossal * 2 }}
+        contentContainerStyle={{ paddingHorizontal: layout.gutter, paddingBottom: d.space.section }}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}>
-        {/* Natural-language fill. AI only populates the form; the normal Save
-            button is still the only write path. */}
+        {/* Natural-language fill. AI only populates the form; Save is still the only write path. */}
         {!editingId && settings.ai.enabled && settings.ai.quickEntry && settings.ai.apiKey.trim() ? (
-          <View style={{ gap: 6, marginTop: theme.spacing.sm }}>
+          <View style={{ gap: d.space.tight, marginBottom: d.space.block }}>
             <View
               style={{
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: 8,
-                minHeight: 48,
-                paddingLeft: theme.spacing.md,
-                paddingRight: 6,
-                borderRadius: theme.m3.shape.full,
-                backgroundColor: theme.m3.color.surfaceContainerHigh,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.m3.color.outlineVariant,
+                gap: d.space.related,
+                minHeight: 56,
+                paddingLeft: d.size.fieldHorizontalInset,
+                paddingRight: d.space.tight,
+                borderRadius: d.shape.input,
+                backgroundColor: d.color.mutedSurface,
+                borderWidth: 1,
+                borderColor: d.color.outline,
               }}>
-              <Ionicons name="sparkles-outline" size={18} color={theme.m3.color.primary} />
+              <Ionicons name="sparkles-outline" size={d.size.iconRow} color={d.color.primary} />
               <TextInput
                 value={aiFillText}
                 onChangeText={setAiFillText}
+                onFocus={() => setTextFocused(true)}
+                onBlur={() => setTextFocused(false)}
                 placeholder="Describe it — “450 zomato yesterday”"
-                placeholderTextColor={theme.m3.color.onSurfaceVariant}
+                placeholderTextColor={d.color.mutedInk}
                 editable={!aiFilling}
                 returnKeyType="go"
+                accessibilityLabel="Describe a transaction"
                 onSubmitEditing={() => void fillFromSentence()}
                 style={{
                   flex: 1,
-                  color: theme.m3.color.onSurface,
-                  fontFamily: theme.typography.body.fontFamily,
-                  fontSize: theme.typography.body.fontSize,
+                  color: d.color.ink,
+                  fontFamily: d.type.body.fontFamily,
+                  fontSize: d.type.body.fontSize,
+                  lineHeight: d.type.body.lineHeight,
                   paddingVertical: 0,
                 }}
               />
@@ -437,31 +515,41 @@ export default function TransactionComposer() {
                 disabled={!aiFillText.trim() || aiFilling}
                 accessibilityRole="button"
                 accessibilityLabel="Fill the form from this sentence"
-                android_ripple={{ color: theme.colors.ripple, borderless: true }}
                 style={({ pressed }) => ({
-                  width: 38,
-                  height: 38,
-                  borderRadius: theme.m3.shape.full,
+                  width: d.size.touchTarget,
+                  height: d.size.touchTarget,
+                  borderRadius: d.shape.input,
                   alignItems: 'center',
                   justifyContent: 'center',
-                  backgroundColor: aiFillText.trim() ? theme.m3.color.primary : 'transparent',
+                  backgroundColor: aiFillText.trim() ? d.color.primary : 'transparent',
                   opacity: pressed || aiFilling ? 0.6 : 1,
                 })}>
                 <Ionicons
                   name={aiFilling ? 'hourglass-outline' : 'arrow-up'}
-                  size={18}
-                  color={aiFillText.trim() ? theme.m3.color.onPrimary : theme.m3.color.onSurfaceVariant}
+                  size={d.size.iconRow}
+                  color={aiFillText.trim() ? d.color.onPrimary : d.color.mutedInk}
                 />
               </Pressable>
             </View>
-            <AppText variant="caption" tone="muted" style={{ paddingHorizontal: theme.spacing.sm }}>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               Wallnut fills the amount, merchant, category and account. Nothing is saved until you tap Save.
             </AppText>
           </View>
         ) : null}
 
-        {/* Amount */}
-        <View style={{ alignItems: 'center', paddingVertical: theme.spacing.lg, gap: theme.spacing.sm }}>
+        {/* Type first — make the selected kind unmistakable before entry */}
+        <SegmentedControl
+          options={[
+            { value: 'expense', label: 'Expense' },
+            { value: 'income', label: 'Income' },
+            { value: 'transfer', label: 'Transfer' },
+          ]}
+          value={type}
+          onChange={(value) => setType(value)}
+        />
+
+        {/* Amount display + calculator */}
+        <View style={{ alignItems: 'center', paddingVertical: d.space.block, gap: d.space.related }}>
           <AmountDisplay
             value={amountText}
             currencySymbol={money.currency === 'INR' ? '₹' : money.currency}
@@ -475,61 +563,22 @@ export default function TransactionComposer() {
               style={({ pressed }) => ({
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: 5,
-                paddingHorizontal: theme.spacing.md,
-                paddingVertical: 5,
-                borderRadius: theme.radius.full,
-                backgroundColor: pressed ? theme.colors.pressed : theme.colors.accent.soft,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: `${theme.colors.accent.base}44`,
+                gap: d.space.related,
+                minHeight: d.size.touchTarget,
+                paddingHorizontal: d.space.item,
+                borderRadius: d.shape.input,
+                backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
               })}>
-              <Ionicons name="calculator-outline" size={13} color={theme.colors.accent.base} />
-              <AppText variant="captionMedium" tone="accent">
+              <Ionicons name="calculator-outline" size={d.size.iconRow} color={d.color.primary} />
+              <AppText variant="action" style={{ color: d.color.ink }}>
                 Calculator
               </AppText>
             </Pressable>
           ) : null}
         </View>
 
-        {/* Type */}
-        <SegmentedControl
-          options={[
-            { value: 'expense', label: 'Expense' },
-            { value: 'income', label: 'Income' },
-            { value: 'transfer', label: 'Transfer' },
-            { value: 'shared', label: 'Shared' },
-          ]}
-          value={type}
-          onChange={(value) => {
-            if (value === 'shared') {
-              // The shared composer reuses this amount and stays a familiar flow.
-              const prefill = amountText.trim() ? `?amount=${encodeURIComponent(amountText.trim())}` : '';
-              router.push(`/shared/expense/new${prefill}` as never);
-              return;
-            }
-            setType(value);
-          }}
-        />
-
-        {/* Fields */}
-        <View
-          style={{
-            marginTop: theme.spacing.lg,
-            borderRadius: theme.radius.lg,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface,
-            overflow: 'hidden',
-          }}>
-          {type !== 'transfer' ? (
-            <FieldRow
-              icon={(selectedCategory?.icon as IconName) ?? 'pricetag-outline'}
-              iconColor={selectedCategory?.color}
-              label="Category"
-              value={selectedCategory?.name ?? 'Uncategorised'}
-              onPress={() => setSheet('category')}
-            />
-          ) : null}
+        {/* Required fields directly on the canvas — one owner per inset */}
+        <View>
           <FieldRow
             icon="wallet-outline"
             iconColor={selectedAccount?.color ?? undefined}
@@ -543,6 +592,15 @@ export default function TransactionComposer() {
               label="To"
               value={transferAccount?.name ?? 'Choose destination'}
               onPress={() => setSheet('to')}
+            />
+          ) : null}
+          {type !== 'transfer' ? (
+            <FieldRow
+              icon={(selectedCategory?.icon as IconName) ?? 'pricetag-outline'}
+              iconColor={selectedCategory?.color}
+              label="Category"
+              value={selectedCategory?.name ?? 'Uncategorised'}
+              onPress={() => setSheet('category')}
             />
           ) : null}
           <FieldRow
@@ -561,6 +619,18 @@ export default function TransactionComposer() {
           />
         </View>
 
+        {/* Optional note on the main surface; custom pad collapses while typing */}
+        <View style={{ marginTop: d.space.block }}>
+          <InputField
+            label="Note"
+            value={notes}
+            onChangeText={setNotes}
+            placeholder="Optional note"
+            onFocus={() => setTextFocused(true)}
+            onBlur={() => setTextFocused(false)}
+          />
+        </View>
+
         {/* AI category suggestion — optional, nothing is applied without a tap */}
         {settings.ai.enabled &&
         settings.ai.categorization &&
@@ -571,30 +641,28 @@ export default function TransactionComposer() {
           aiSuggestion ? (
             <View
               style={{
-                marginTop: theme.spacing.md,
-                padding: theme.spacing.lg,
-                borderRadius: theme.radius.lg,
-                backgroundColor: theme.colors.accent.soft,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                gap: theme.spacing.sm,
+                marginTop: d.space.block,
+                padding: d.space.block,
+                borderRadius: d.shape.panel,
+                backgroundColor: d.color.focal,
+                gap: d.space.related,
               }}>
               <Row gap="sm">
-                <Ionicons name="sparkles-outline" size={15} color={theme.colors.accent.base} />
-                <AppText variant="captionMedium" tone="accent">
-                  AI SUGGESTION
+                <Ionicons name="sparkles-outline" size={d.size.iconInline} color={d.color.onFocal} />
+                <AppText variant="action" style={{ color: d.color.onFocal }}>
+                  AI suggestion
                 </AppText>
-                <AppText variant="caption" tone="muted">
+                <AppText variant="meta" style={{ color: d.color.onFocal }}>
                   {Math.round(aiSuggestion.confidence * 100)}% confident
                 </AppText>
               </Row>
-              <AppText variant="bodyMedium">
+              <AppText variant="row" style={{ color: d.color.onFocal }}>
                 {aiSuggestion.path ? `${aiSuggestion.path} › ` : ''}
                 {aiSuggestion.categoryName}
               </AppText>
               <Row gap="sm">
                 <Button
-                  label="Accept"
+                  label="Use category"
                   size="sm"
                   onPress={() => {
                     setCategoryId(aiSuggestion.categoryId);
@@ -609,128 +677,217 @@ export default function TransactionComposer() {
             <Pressable
               onPress={() => void suggestCategoryWithAi()}
               disabled={aiSuggesting}
+              accessibilityRole="button"
+              accessibilityLabel="Suggest category with AI"
               style={({ pressed }) => ({
-                marginTop: theme.spacing.md,
+                marginTop: d.space.block,
+                minHeight: d.size.touchTarget,
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: 6,
+                gap: d.space.related,
                 alignSelf: 'flex-start',
                 opacity: pressed || aiSuggesting ? 0.65 : 1,
               })}>
-              <Ionicons name={aiSuggesting ? 'hourglass-outline' : 'sparkles-outline'} size={15} color={theme.colors.accent.base} />
-              <AppText variant="captionMedium" tone="accent">
+              <Ionicons name={aiSuggesting ? 'hourglass-outline' : 'sparkles-outline'} size={d.size.iconInline} color={d.color.primary} />
+              <AppText variant="action" style={{ color: d.color.primary }}>
                 {aiSuggesting ? 'Asking DeepSeek…' : 'Suggest category with AI'}
               </AppText>
             </Pressable>
           )
         ) : null}
 
-        {/* Quick actions */}
-        <Row gap="sm" style={{ marginTop: theme.spacing.lg }} wrap>
-          <Chip label="Notes" icon="document-text-outline" selected={Boolean(notes)} onPress={() => setSheet('advanced')} />
-          <Chip label="Tags" icon="pricetags-outline" selected={tagIds.length > 0} onPress={() => setSheet('tags')} />
-          {type !== 'transfer' ? (
-            <Chip label="Split" icon="git-branch-outline" selected={splits.length > 0} onPress={() => setSheet('split')} />
-          ) : null}
-          <Chip label="Receipt" icon="attach-outline" selected={pendingFiles.length > 0} onPress={pickReceipt} />
-          <Chip
-            label={isReviewed ? 'Reviewed' : 'Needs review'}
-            icon={isReviewed ? 'checkmark-circle-outline' : 'alert-circle-outline'}
-            selected={!isReviewed}
-            onPress={() => setIsReviewed((value) => !value)}
-          />
-        </Row>
+        {/* Everything optional lives under one disclosure (no nested cards) */}
+        <View style={{ marginTop: d.space.block, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: d.color.divider }}>
+          <Pressable
+            onPress={() => setDetailsOpen((value) => !value)}
+            accessibilityRole="button"
+            accessibilityLabel="More details"
+            accessibilityState={{ expanded: detailsOpen }}
+            style={({ pressed }) => ({
+              minHeight: 56,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: d.space.item,
+              paddingVertical: d.space.item,
+              backgroundColor: pressed ? d.color.pressed : 'transparent',
+            })}>
+            <Ionicons name="options-outline" size={d.size.iconRow} color={d.color.mutedInk} />
+            <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                More details
+              </AppText>
+              <AppText variant="meta" numberOfLines={1} style={{ color: d.color.mutedInk }}>
+                {detailsSummary || 'Tags, splits, receipt, review, description, reference'}
+              </AppText>
+            </View>
+            <Ionicons name={detailsOpen ? 'chevron-up' : 'chevron-down'} size={d.size.iconRow} color={d.color.mutedInk} />
+          </Pressable>
 
-        {/* Tag chips should show the current selection right where tags are chosen. */}
-        {tagIds.length > 0 && type !== 'transfer' ? (
-          <Row gap="sm" wrap style={{ marginTop: theme.spacing.md }}>
-            {tagIds.map((tagId) => {
-              const tag = tagsQuery.data?.find((entry) => entry.id === tagId);
-              if (!tag) return null;
-              return (
+          {detailsOpen ? (
+            <View style={{ gap: d.space.block, paddingBottom: d.space.section }}>
+              <Row gap="sm" wrap>
+                <Chip label="Tags" icon="pricetags-outline" selected={tagIds.length > 0} onPress={() => setSheet('tags')} />
+                {type !== 'transfer' ? (
+                  <Chip label="Split" icon="git-branch-outline" selected={splits.length > 0} onPress={() => setSheet('split')} />
+                ) : null}
+                <Chip label="Receipt" icon="attach-outline" selected={pendingFiles.length > 0} onPress={pickReceipt} />
                 <Chip
-                  key={tagId}
-                  label={tag.name}
-                  size="sm"
-                  selected
-                  color={tag.color}
-                  onPress={() => setTagIds((current) => current.filter((id) => id !== tagId))}
+                  label={isReviewed ? 'Reviewed' : 'Needs review'}
+                  icon={isReviewed ? 'checkmark-circle-outline' : 'alert-circle-outline'}
+                  selected={!isReviewed}
+                  onPress={() => setIsReviewed((value) => !value)}
                 />
-              );
-            })}
-          </Row>
-        ) : null}
-
-        {splits.length > 0 ? (
-          <View style={{ marginTop: theme.spacing.lg, padding: theme.spacing.lg, borderRadius: theme.radius.lg, backgroundColor: theme.colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border }}>
-            <AppText variant="label" tone="muted" style={{ marginBottom: theme.spacing.sm }}>
-              SPLITS
-            </AppText>
-            {splits.map((split, index) => {
-              const category = categoriesQuery.data?.find((entry) => entry.id === split.categoryId);
-              return (
-                <Row key={index} justify="space-between" style={{ paddingVertical: 6 }}>
-                  <Row gap="sm">
-                    <Ionicons name={(category?.icon as IconName) ?? 'pricetag-outline'} size={15} color={category?.color ?? theme.colors.muted} />
-                    <AppText variant="bodySmall">{category?.name ?? 'Category'}</AppText>
-                  </Row>
-                  <MoneyText amount={split.amount} variant="numericCaption" tone="neutral" showSign={false} />
-                </Row>
-              );
-            })}
-            <Row justify="space-between" style={{ marginTop: theme.spacing.sm, paddingTop: theme.spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }}>
-              <AppText variant="caption" tone={splitRemaining === 0 ? 'positive' : 'negative'}>
-                {splitRemaining === 0 ? 'Splits balance' : `Unallocated ${money.format(splitRemaining, { absolute: true })}`}
-              </AppText>
-              <AppText variant="captionMedium" tone="accent" onPress={() => setSheet('split')}>
-                Edit splits
-              </AppText>
-            </Row>
-          </View>
-        ) : null}
-
-        {pendingFiles.length > 0 ? (
-          <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.sm }}>
-            {pendingFiles.map((file, index) => (
-              <Row key={`${file.uri}-${index}`} gap="sm">
-                <Ionicons name="attach-outline" size={15} color={theme.colors.muted} />
-                <AppText variant="caption" tone="secondary" numberOfLines={1} style={{ flex: 1 }}>
-                  {file.name}
-                </AppText>
-                <Pressable onPress={() => setPendingFiles((current) => current.filter((_, i) => i !== index))} hitSlop={8}>
-                  <Ionicons name="close-circle" size={16} color={theme.colors.muted} />
-                </Pressable>
+                {type !== 'transfer' ? (
+                  <Chip
+                    label="Shared expense"
+                    icon="people-circle-outline"
+                    onPress={() => {
+                      const prefill = amountText.trim() ? `?amount=${encodeURIComponent(amountText.trim())}` : '';
+                      router.push(`/shared/expense/new${prefill}` as never);
+                    }}
+                  />
+                ) : null}
               </Row>
-            ))}
-          </View>
-        ) : null}
 
-        {notes || reference ? (
-          <View style={{ marginTop: theme.spacing.md, gap: 4 }}>
-            {notes ? (
-              <AppText variant="caption" tone="secondary" numberOfLines={2}>
-                Note: {notes}
-              </AppText>
-            ) : null}
-            {reference ? (
-              <AppText variant="caption" tone="muted">
-                Ref: {reference}
-              </AppText>
-            ) : null}
-          </View>
-        ) : null}
+              {tagIds.length > 0 && type !== 'transfer' ? (
+                <Row gap="sm" wrap>
+                  {tagIds.map((tagId) => {
+                    const tag = tagsQuery.data?.find((entry) => entry.id === tagId);
+                    if (!tag) return null;
+                    return (
+                      <Chip
+                        key={tagId}
+                        label={tag.name}
+                        size="sm"
+                        selected
+                        color={tag.color}
+                        onPress={() => setTagIds((current) => current.filter((id) => id !== tagId))}
+                      />
+                    );
+                  })}
+                </Row>
+              ) : null}
+
+              {splits.length > 0 ? (
+                <View style={{ gap: d.space.related }}>
+                  <Row justify="space-between" align="center">
+                    <AppText variant="action" style={{ color: d.color.ink }}>
+                      Splits
+                    </AppText>
+                    <AppText variant="meta" tone={splitRemaining === 0 ? 'positive' : 'negative'}>
+                      {splitRemaining === 0 ? 'Balanced' : `Unallocated ${money.format(splitRemaining, { absolute: true })}`}
+                    </AppText>
+                  </Row>
+                  {splits.map((split, index) => {
+                    const category = categoriesQuery.data?.find((entry) => entry.id === split.categoryId);
+                    return (
+                      <Row key={index} justify="space-between" style={{ minHeight: 40 }}>
+                        <Row gap="sm">
+                          <Ionicons
+                            name={(category?.icon as IconName) ?? 'pricetag-outline'}
+                            size={16}
+                            color={category?.color ?? d.color.mutedInk}
+                          />
+                          <AppText variant="body" style={{ color: d.color.ink }}>
+                            {category?.name ?? 'Category'}
+                          </AppText>
+                        </Row>
+                        <MoneyText amount={split.amount} variant="money" tone="neutral" showSign={false} />
+                      </Row>
+                    );
+                  })}
+                  <Pressable
+                    onPress={() => setSheet('split')}
+                    accessibilityRole="button"
+                    accessibilityLabel="Edit splits"
+                    style={{ minHeight: d.size.touchTarget, justifyContent: 'center', alignSelf: 'flex-start' }}>
+                    <AppText variant="action" style={{ color: d.color.primary }}>
+                      Edit splits
+                    </AppText>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              {pendingFiles.length > 0 ? (
+                <View style={{ gap: d.space.related }}>
+                  {pendingFiles.map((file, index) => (
+                    <Row key={`${file.uri}-${index}`} gap="sm" style={{ minHeight: 40 }}>
+                      <Ionicons name="attach-outline" size={16} color={d.color.mutedInk} />
+                      <AppText variant="meta" numberOfLines={1} style={{ color: d.color.mutedInk, flex: 1 }}>
+                        {file.name}
+                      </AppText>
+                      <Pressable
+                        onPress={() => setPendingFiles((current) => current.filter((_, i) => i !== index))}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${file.name}`}
+                        style={{ width: d.size.touchTarget, height: d.size.touchTarget, alignItems: 'center', justifyContent: 'center' }}>
+                        <Ionicons name="close-circle" size={d.size.iconRow} color={d.color.mutedInk} />
+                      </Pressable>
+                    </Row>
+                  ))}
+                </View>
+              ) : null}
+
+              <InputField
+                label="Short description"
+                value={description}
+                onChangeText={setDescription}
+                placeholder="What was this for?"
+                onFocus={() => setTextFocused(true)}
+                onBlur={() => setTextFocused(false)}
+              />
+              <InputField
+                label="Reference"
+                value={reference}
+                onChangeText={setReference}
+                placeholder="UPI / cheque / invoice number"
+                onFocus={() => setTextFocused(true)}
+                onBlur={() => setTextFocused(false)}
+              />
+            </View>
+          ) : null}
+        </View>
       </ScrollView>
 
-      {/* Keypad + save */}
-      <View style={{ paddingHorizontal: theme.spacing.lg, paddingBottom: Math.max(insets.bottom, theme.spacing.md) + 72, gap: theme.spacing.md }}>
-        <AmountKeypad value={amountText} onChange={setAmountText} onSubmit={save} />
+      {/* Numeric surface collapses while a text field has the keyboard */}
+      <View
+        style={{
+          paddingHorizontal: layout.gutter,
+          paddingTop: d.space.item,
+          paddingBottom: Math.max(insets.bottom, d.space.item),
+          gap: d.space.item,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: d.color.divider,
+          backgroundColor: d.color.canvas,
+        }}>
+        {!textFocused ? <AmountKeypad value={amountText} onChange={setAmountText} onSubmit={save} /> : null}
+        {saveError ? (
+          <View
+            accessibilityRole="alert"
+            style={{
+              gap: d.space.related,
+              padding: d.space.item,
+              borderRadius: d.shape.panel,
+              backgroundColor: d.color.expenseSoft,
+            }}>
+            <View style={{ gap: d.space.micro }}>
+              <AppText variant="row" style={{ color: d.color.expense }}>
+                Couldn’t save this {type === 'transfer' ? 'transfer' : type}
+              </AppText>
+              <AppText variant="meta" style={{ color: d.color.ink }}>
+                {saveError} Your entries are still here.
+              </AppText>
+            </View>
+            <Button label="Try again" variant="secondary" onPress={() => void save()} />
+          </View>
+        ) : null}
         <Button
           label={editingId ? 'Save changes' : `Add ${type === 'transfer' ? 'transfer' : type}`}
           size="lg"
           fullWidth
           loading={saving}
           disabled={!loaded || amountMinor === 0}
-          onPress={save}
+          onPress={() => void save()}
         />
       </View>
 
@@ -775,6 +932,7 @@ export default function TransactionComposer() {
         selectedId={accountId}
         onSelect={(item) => {
           setAccountId(item.id);
+          if (item.id === transferAccountId) setTransferAccountId(null);
           setSheet('none');
         }}
         createLabel="Manage accounts"
@@ -872,16 +1030,6 @@ export default function TransactionComposer() {
           Tags sit beside categories: one category per transaction, as many tags as you like.
         </AppText>
       </FormSheet>
-      <AdvancedSheet
-        visible={sheet === 'advanced'}
-        onClose={() => setSheet('none')}
-        notes={notes}
-        reference={reference}
-        description={description}
-        onNotes={setNotes}
-        onReference={setReference}
-        onDescription={setDescription}
-      />
       <SplitSheet
         visible={sheet === 'split'}
         onClose={() => setSheet('none')}
@@ -914,28 +1062,31 @@ function FieldRow({
   last?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${label}: ${value}`}
+      android_ripple={{ color: d.color.ripple }}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        paddingHorizontal: theme.spacing.lg,
-        paddingVertical: theme.spacing.md,
-        minHeight: 52,
+        gap: d.size.ledgerRowGap,
+        paddingVertical: d.space.item,
+        minHeight: 56,
         borderBottomWidth: last ? 0 : StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.border,
-        backgroundColor: pressed ? theme.colors.pressed : 'transparent',
+        borderBottomColor: d.color.divider,
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
       })}>
-      <Ionicons name={icon} size={17} color={iconColor ?? theme.colors.textSecondary} />
-      <AppText variant="caption" tone="muted" style={{ width: 76 }}>
+      <Ionicons name={icon} size={d.size.iconRow} color={iconColor ?? d.color.mutedInk} />
+      <AppText variant="meta" style={{ width: 76, color: d.color.mutedInk }}>
         {label}
       </AppText>
-      <AppText variant="bodyMedium" tone={muted ? 'muted' : 'primary'} numberOfLines={1} style={{ flex: 1, textAlign: 'right' }}>
+      <AppText variant="row" numberOfLines={1} style={{ flex: 1, textAlign: 'right', color: muted ? d.color.mutedInk : d.color.ink }}>
         {value}
       </AppText>
-      <Ionicons name="chevron-forward" size={14} color={theme.colors.muted} />
+      <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} />
     </Pressable>
   );
 }
@@ -963,6 +1114,7 @@ function MerchantSheet({
   onSave: (value: string) => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [text, setText] = useState(value);
   useEffect(() => {
     if (visible) setText(value);
@@ -974,14 +1126,14 @@ function MerchantSheet({
       onClose={onClose}
       title="Merchant"
       footer={<Button label="Use merchant" fullWidth onPress={() => onSave(text.trim())} />}>
-      <View style={{ gap: theme.spacing.lg }}>
-        <Field value={text} onChangeText={setText} placeholder="e.g. Amazon, Swiggy, Landlord" autoFocus />
+      <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>
+        <Field label="Merchant name" value={text} onChangeText={setText} placeholder="e.g. Amazon, Swiggy, Landlord" autoFocus />
         {recent.length > 0 ? (
-          <View style={{ gap: theme.spacing.sm }}>
-            <AppText variant="captionMedium" tone="secondary">
-              Recent
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              Recent merchants
             </AppText>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               {recent.map((entry) => (
                 <Chip key={entry} label={entry} onPress={() => onSave(entry)} />
               ))}
@@ -1013,9 +1165,10 @@ function AdvancedSheet({
   onDescription: (value: string) => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <BottomSheet visible={visible} onClose={onClose} title="Details" footer={<Button label="Done" fullWidth onPress={onClose} />}>
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>
         <Field label="Short description" value={description} onChangeText={onDescription} placeholder="What was this for?" />
         <Field label="Notes" value={notes} onChangeText={onNotes} placeholder="Anything you'll want to remember" multiline />
         <Field label="Reference" value={reference} onChangeText={onReference} placeholder="UPI / cheque / invoice number" />
@@ -1040,11 +1193,14 @@ function SplitSheet({
   categories: { id: string; label: string; icon: IconName; color: string; section?: string }[];
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const [picking, setPicking] = useState(false);
-  const [draftAmount, setDraftAmount] = useState('');
+  const [draftMinor, setDraftMinor] = useState(0);
   const [draftCategory, setDraftCategory] = useState<string | null>(null);
   const remaining = total - splits.reduce((sum, split) => sum + Math.round(split.amount), 0);
+  const draftCategoryEntry = categories.find((entry) => entry.id === draftCategory);
+  const canAdd = Boolean(draftCategory) && draftMinor > 0;
 
   return (
     <BottomSheet
@@ -1053,99 +1209,134 @@ function SplitSheet({
       title="Split transaction"
       footer={
         <Button
-          label={remaining === 0 ? 'Done' : `Unallocated ${money.format(Math.abs(remaining))}`}
-          variant={remaining === 0 ? 'primary' : 'secondary'}
+          label={remaining === 0 ? 'Done' : 'Allocate the full amount'}
           fullWidth
           disabled={remaining !== 0}
           onPress={onClose}
         />
       }>
-      <View style={{ gap: theme.spacing.lg }}>
-        <AppText variant="caption" tone="muted">
-          Split {money.format(total)} across categories. Analytics use the split amounts.
-        </AppText>
+      <View style={{ gap: d.space.section, paddingBottom: d.space.related }}>
+        <View style={{ gap: d.space.related }}>
+          <Row justify="space-between" align="center" gap="sm">
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Splits
+            </AppText>
+            <AppText
+              variant="action"
+              style={{
+                color: remaining === 0 ? d.color.income : remaining > 0 ? d.color.warning : d.color.expense,
+              }}>
+              {remaining === 0
+                ? 'Balanced'
+                : remaining > 0
+                  ? `${money.format(remaining)} unallocated`
+                  : `${money.format(Math.abs(remaining))} over total`}
+            </AppText>
+          </Row>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Split {money.format(total)} across categories. Analytics use the split amounts.
+          </AppText>
+        </View>
 
-        {splits.map((split, index) => {
-          const category = categories.find((entry) => entry.id === split.categoryId);
-          return (
-            <Row key={index} justify="space-between" gap="sm">
-              <Row gap="sm" style={{ flex: 1 }}>
-                <Ionicons name={(category?.icon as IconName) ?? 'pricetag-outline'} size={15} color={category?.color} />
-                <AppText variant="bodySmall" numberOfLines={1} style={{ flex: 1 }}>
-                  {category?.label ?? 'Category'}
-                </AppText>
-              </Row>
-              <MoneyText amount={split.amount} variant="numericCaption" tone="neutral" showSign={false} />
-              <Pressable onPress={() => onSplits(splits.filter((_, i) => i !== index))} hitSlop={8}>
-                <Ionicons name="close-circle" size={17} color={theme.colors.muted} />
-              </Pressable>
-            </Row>
-          );
-        })}
+        {splits.length > 0 ? (
+          <View>
+            {splits.map((split, index) => {
+              const category = categories.find((entry) => entry.id === split.categoryId);
+              return (
+                <React.Fragment key={index}>
+                  {index > 0 ? (
+                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: d.color.divider }} />
+                  ) : null}
+                  <Row justify="space-between" gap="sm" style={{ minHeight: d.size.ledgerRowOneLine }}>
+                    <Row gap="sm" style={{ flex: 1, minWidth: 0 }}>
+                      <View
+                        style={{
+                          width: d.size.ledgerIcon,
+                          height: d.size.ledgerIcon,
+                          borderRadius: d.shape.categoryTile,
+                          backgroundColor: `${category?.color ?? d.color.primary}1F`,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}>
+                        <Ionicons
+                          name={(category?.icon as IconName) ?? 'pricetag-outline'}
+                          size={d.size.iconRow}
+                          color={category?.color ?? d.color.primary}
+                        />
+                      </View>
+                      <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+                        {category?.label ?? 'Category'}
+                      </AppText>
+                    </Row>
+                    <MoneyText amount={split.amount} variant="money" tone="neutral" showSign={false} />
+                    <IconButton
+                      icon="close-circle-outline"
+                      accessibilityLabel={`Remove ${category?.label ?? 'split'}`}
+                      onPress={() => onSplits(splits.filter((_, i) => i !== index))}
+                      color={d.color.mutedInk}
+                    />
+                  </Row>
+                </React.Fragment>
+              );
+            })}
+          </View>
+        ) : null}
 
-        <View style={{ gap: theme.spacing.sm, paddingTop: theme.spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }}>
-          <AppText variant="captionMedium" tone="secondary">
+        <View style={{ gap: d.space.block }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
             Add a split
           </AppText>
-          <Row gap="sm">
+          <Pressable
+            onPress={() => setPicking(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`Split category: ${draftCategoryEntry?.label ?? 'Choose category'}`}
+            style={{ gap: d.space.tight }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Category
+            </AppText>
             <View
               style={{
-                flex: 1,
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: theme.spacing.sm,
-                backgroundColor: theme.colors.inputBackground,
-                borderRadius: theme.radius.md,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                paddingHorizontal: theme.spacing.md,
-                height: 42,
+                gap: d.space.related,
+                minHeight: d.size.field,
+                paddingHorizontal: d.size.fieldHorizontalInset,
+                borderRadius: d.shape.input,
+                borderWidth: 1,
+                borderColor: d.color.outline,
+                backgroundColor: d.color.mutedSurface,
               }}>
-              <Ionicons name="pricetag-outline" size={15} color={theme.colors.muted} />
-              <Pressable style={{ flex: 1 }} onPress={() => setPicking(true)}>
-                <AppText variant="bodySmall" tone={draftCategory ? 'primary' : 'muted'}>
-                  {categories.find((entry) => entry.id === draftCategory)?.label ?? 'Choose category'}
-                </AppText>
-              </Pressable>
-            </View>
-            <View
-              style={{
-                width: 130,
-                flexDirection: 'row',
-                alignItems: 'center',
-                backgroundColor: theme.colors.inputBackground,
-                borderRadius: theme.radius.md,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                paddingHorizontal: theme.spacing.md,
-                height: 42,
-              }}>
-              <AppText variant="caption" tone="muted">
-                {money.currency === 'INR' ? '₹' : money.currency}
+              <Ionicons
+                name={(draftCategoryEntry?.icon as IconName) ?? 'pricetag-outline'}
+                size={d.size.iconRow}
+                color={draftCategoryEntry?.color ?? d.color.mutedInk}
+              />
+              <AppText
+                variant="body"
+                numberOfLines={1}
+                style={{ flex: 1, color: draftCategoryEntry ? d.color.ink : d.color.mutedInk }}>
+                {draftCategoryEntry?.label ?? 'Choose category'}
               </AppText>
-              <Field value={draftAmount} onChangeText={setDraftAmount} keyboardType="decimal-pad" placeholder="0" money />
+              <Ionicons name="chevron-down" size={d.size.iconRow} color={d.color.mutedInk} />
             </View>
-          </Row>
+          </Pressable>
+          <AmountField
+            label="Amount"
+            valueMinor={draftMinor}
+            onChangeMinor={setDraftMinor}
+            currencySymbol={money.currency === 'INR' ? '₹' : money.currency}
+          />
           <Button
             label="Add split"
             variant="secondary"
-            disabled={!draftCategory || !draftAmount}
+            disabled={!canAdd}
             onPress={() => {
-              if (!draftCategory) return;
-              const minor = Math.round(Number(draftAmount.replace(/[^0-9.]/g, '') || '0') * 100);
-              if (minor <= 0) return;
-              onSplits([...splits, { categoryId: draftCategory, amount: minor }]);
+              if (!draftCategory || draftMinor <= 0) return;
+              onSplits([...splits, { categoryId: draftCategory, amount: Math.round(draftMinor) }]);
               setDraftCategory(null);
-              setDraftAmount('');
+              setDraftMinor(0);
             }}
           />
-          <AppText variant="caption" tone={remaining === 0 ? 'positive' : remaining < 0 ? 'negative' : 'muted'}>
-            {remaining === 0
-              ? 'Splits balance the total.'
-              : remaining > 0
-                ? `${money.format(remaining)} left to allocate.`
-                : `${money.format(Math.abs(remaining))} over the total.`}
-          </AppText>
         </View>
       </View>
 

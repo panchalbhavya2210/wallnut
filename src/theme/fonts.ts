@@ -54,7 +54,9 @@ import {
  * font switch doesn't pay for the others).
  */
 
-export const DEFAULT_FONT_ID = 'inter';
+import { DESIGN_DEFAULT_FONT_ID } from './design';
+
+export const DEFAULT_FONT_ID = DESIGN_DEFAULT_FONT_ID;
 
 export interface FontFamilies {
   regular: string;
@@ -78,7 +80,7 @@ export const FONT_OPTIONS: FontOption[] = [
   {
     id: 'inter',
     label: 'Inter',
-    note: 'The Wallnut default — crisp and neutral',
+    note: 'Crisp and neutral',
     families: { regular: 'Inter_400Regular', medium: 'Inter_500Medium', semibold: 'Inter_600SemiBold', bold: 'Inter_700Bold' },
     modules: { Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold },
   },
@@ -92,7 +94,7 @@ export const FONT_OPTIONS: FontOption[] = [
   {
     id: 'manrope',
     label: 'Manrope',
-    note: 'Modern financial dashboard',
+    note: 'The Wallnut default — modern financial ledger',
     families: { regular: 'Manrope_400Regular', medium: 'Manrope_500Medium', semibold: 'Manrope_600SemiBold', bold: 'Manrope_700Bold' },
     modules: { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold },
   },

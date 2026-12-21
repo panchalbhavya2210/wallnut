@@ -167,6 +167,7 @@ function ChartTooltip({
   visible: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   if (!visible) return null;
   const tooltipWidth = 132;
   return (
@@ -177,18 +178,20 @@ function ChartTooltip({
         top: 0,
         left: clamp(x - tooltipWidth / 2, 0, Math.max(0, width - tooltipWidth)),
         minWidth: tooltipWidth,
-        backgroundColor: theme.m3.color.surfaceContainerHigh,
-        borderColor: theme.m3.color.outlineVariant,
+        backgroundColor: d.color.surface,
+        borderColor: d.color.divider,
         borderWidth: StyleSheet.hairlineWidth,
-        borderRadius: theme.m3.shape.medium,
-        paddingHorizontal: theme.spacing.sm,
-        paddingVertical: 5,
+        borderRadius: d.shape.input,
+        paddingHorizontal: d.space.item,
+        paddingVertical: d.space.related,
         ...theme.shadow('md'),
       }}>
-      <AppText variant="caption" tone="muted" numberOfLines={1}>
+      <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={1}>
         {label}
       </AppText>
-      <AppText variant="numericCaption">{value}</AppText>
+      <AppText variant="money" style={{ color: d.color.ink }}>
+        {value}
+      </AppText>
     </View>
   );
 }
@@ -243,6 +246,7 @@ export const LineChart = React.memo(function LineChart({
   animate,
 }: LineChartProps) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const chartSettings = useChartSettings();
   const { points: displayPoints, indices } = useMemo(
@@ -314,12 +318,13 @@ export const LineChart = React.memo(function LineChart({
   const average =
     displayPoints.length > 0 ? displayPoints.reduce((sum, point) => sum + point.value, 0) / displayPoints.length : 0;
   const averageY = yFor(average);
-  const strokeColor = color ?? theme.chart.series[0] ?? theme.m3.color.primary;
-  const gridColor = onDark ? 'rgba(255, 255, 255, 0.16)' : theme.m3.color.outlineVariant;
-  const labelColor = onDark ? 'rgba(255, 255, 255, 0.75)' : theme.m3.color.onSurfaceVariant;
+  const strokeColor = color ?? theme.chart.series[0] ?? d.color.primary;
+  const gridColor = onDark ? 'rgba(255, 255, 255, 0.16)' : d.color.divider;
+  const labelColor = onDark ? 'rgba(255, 255, 255, 0.75)' : d.color.mutedInk;
   const averageColor = onDark ? 'rgba(255, 255, 255, 0.5)' : theme.chart.average;
-  const cursorColor = onDark ? 'rgba(255, 255, 255, 0.45)' : theme.m3.color.outline;
+  const cursorColor = onDark ? 'rgba(255, 255, 255, 0.45)' : d.color.outline;
   const last = coords[coords.length - 1];
+  const crossesZero = scale.min < 0 && scale.max > 0;
 
   const handleSelect = React.useCallback((index: number) => {
     if (selectedRef.current === index) return;
@@ -390,14 +395,25 @@ export const LineChart = React.memo(function LineChart({
                   <Path
                     d={buildSmoothPath(comparisonCoords)}
                     fill="none"
-                    stroke={onDark ? 'rgba(255, 255, 255, 0.55)' : theme.m3.color.onSurfaceVariant}
+                    stroke={onDark ? 'rgba(255, 255, 255, 0.55)' : d.color.mutedInk}
                     strokeWidth={1.4}
                     strokeDasharray="4 4"
                     opacity={0.7}
                   />
                 ) : null}
 
-                <Path d={buildSmoothPath(coords)} fill="none" stroke={strokeColor} strokeWidth={2.4} strokeLinecap="round" />
+                <Path d={buildSmoothPath(coords)} fill="none" stroke={strokeColor} strokeWidth={2.5} strokeLinecap="round" />
+
+                {crossesZero ? (
+                  <Line
+                    x1={padding.left}
+                    y1={yFor(0)}
+                    x2={width - padding.right}
+                    y2={yFor(0)}
+                    stroke={labelColor}
+                    strokeWidth={1}
+                  />
+                ) : null}
 
                 {resolvedShowAverage && average > 0 ? (
                   <Line
@@ -434,7 +450,7 @@ export const LineChart = React.memo(function LineChart({
                       cx={selectedCoord.x}
                       cy={selectedCoord.y}
                       r={4.5}
-                      fill={onDark ? '#12241A' : theme.m3.color.surfaceContainerHigh}
+                      fill={onDark ? theme.heroGradient[1] : d.color.surface}
                       stroke={strokeColor}
                       strokeWidth={2.5}
                     />
@@ -511,17 +527,18 @@ export const BarChart = React.memo(function BarChart({
   animate,
 }: BarChartProps) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const chartSettings = useChartSettings();
-  const { points: displayPoints, indices } = useMemo(
+  const { points: displayPoints, indices: barIndices } = useMemo(
     () => limitPoints(points, chartSettings.maxPoints),
     [points, chartSettings.maxPoints],
   );
   const displaySecondary = useMemo(() => {
     if (!secondary) return undefined;
-    if (secondary.length === points.length) return indices.map((index) => secondary[index]!).filter(Boolean);
+    if (secondary.length === points.length) return barIndices.map((index) => secondary[index]!).filter(Boolean);
     return limitPoints(secondary, chartSettings.maxPoints).points;
-  }, [secondary, points.length, indices, chartSettings.maxPoints]);
+  }, [secondary, points.length, barIndices, chartSettings.maxPoints]);
   const resolvedShowGrid = showGrid ?? chartSettings.showGrid;
   const resolvedShowTooltips = showTooltips ?? chartSettings.showTooltips;
   const resolvedAnimate = animate ?? chartSettings.animate;
@@ -553,8 +570,8 @@ export const BarChart = React.memo(function BarChart({
   }, [reveal, resolvedAnimate]);
   const revealStyle = useAnimatedStyle(() => ({ opacity: reveal.value }));
   const labelStep = Math.max(1, Math.ceil(displayPoints.length / (compactLabels ? 4 : 6)));
-  const primary = color ?? theme.chart.series[0] ?? theme.m3.color.primary;
-  const secondaryFill = secondaryColor ?? theme.colors.positive;
+  const primary = color ?? theme.chart.series[0] ?? d.color.primary;
+  const secondaryFill = secondaryColor ?? d.color.income;
 
   const baseline = padding.top + innerHeight - ((0 - scale.min) / scale.range) * innerHeight;
   const barHeight = (value: number) => Math.max(2, (Math.abs(value) / scale.range) * innerHeight);
@@ -567,10 +584,10 @@ export const BarChart = React.memo(function BarChart({
 
   const handleTap = React.useCallback(
     (index: number) => {
-      const original = indices[index];
+      const original = barIndices[index];
       if (onBarPress && original !== undefined && points[original]) onBarPress(points[original]!, original);
     },
-    [onBarPress, points, indices],
+    [onBarPress, points, barIndices],
   );
 
   const gesture = useChartScrub({
@@ -611,7 +628,7 @@ export const BarChart = React.memo(function BarChart({
                           y1={y}
                           x2={width - padding.right}
                           y2={y}
-                          stroke={theme.m3.color.outlineVariant}
+                          stroke={d.color.divider}
                           strokeWidth={StyleSheet.hairlineWidth}
                           strokeDasharray={ratio === 1 ? undefined : '3 5'}
                         />
@@ -651,7 +668,7 @@ export const BarChart = React.memo(function BarChart({
                         <SvgText
                           x={slotCenter}
                           y={height - 5}
-                          fill={isSelected ? theme.colors.text : theme.m3.color.onSurfaceVariant}
+                          fill={isSelected ? d.color.ink : d.color.mutedInk}
                           fontSize={10}
                           textAnchor="middle">
                           {point.label}
@@ -660,8 +677,8 @@ export const BarChart = React.memo(function BarChart({
                     </G>
                   );
                 })}
-                <Line x1={padding.left} y1={baseline} x2={width - padding.right} y2={baseline} stroke={theme.m3.color.outline} strokeWidth={1} />
-                <SvgText x={width - padding.right} y={padding.top - 6} fill={theme.m3.color.onSurfaceVariant} fontSize={10} textAnchor="end">
+                <Line x1={padding.left} y1={baseline} x2={width - padding.right} y2={baseline} stroke={d.color.outline} strokeWidth={1} />
+                <SvgText x={width - padding.right} y={padding.top - 6} fill={d.color.mutedInk} fontSize={10} textAnchor="end">
                   {money.format(scale.max, { compact: true })}
                 </SvgText>
               </Svg>
@@ -715,6 +732,7 @@ export const DonutChart = React.memo(function DonutChart({
   showCentre?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const chartSettings = useChartSettings();
   const resolvedVariant = variant ?? chartSettings.breakdownStyle;
   const resolvedShowCentre = showCentre ?? chartSettings.showCentreTotal;
@@ -735,7 +753,7 @@ export const DonutChart = React.memo(function DonutChart({
               cx={size / 2}
               cy={size / 2}
               r={radius}
-              stroke={theme.m3.color.surfaceContainerHighest}
+              stroke={d.color.mutedSurface}
               strokeWidth={thickness}
               fill="none"
             />
@@ -768,7 +786,7 @@ export const DonutChart = React.memo(function DonutChart({
           </G>
         ) : (
           <G>
-            <Circle cx={size / 2} cy={size / 2} r={size / 2} fill={theme.m3.color.surfaceContainerHighest} />
+            <Circle cx={size / 2} cy={size / 2} r={size / 2} fill={d.color.mutedSurface} />
             {total > 0
               ? slices.map((slice) => {
                   const fraction = Math.max(0, slice.value) / total;
@@ -792,11 +810,15 @@ export const DonutChart = React.memo(function DonutChart({
       {resolvedShowCentre && resolvedVariant === 'donut' ? (
         <View style={{ position: 'absolute', alignItems: 'center', gap: 2 }}>
           {centerTop ? (
-            <AppText variant="caption" tone="muted">
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               {centerTop}
             </AppText>
           ) : null}
-          {centerBottom ? <AppText variant="numericMedium">{centerBottom}</AppText> : null}
+          {centerBottom ? (
+            <AppText variant="money" style={{ color: d.color.ink }}>
+              {centerBottom}
+            </AppText>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -819,7 +841,8 @@ export const Sparkline = React.memo(function Sparkline({
   strokeWidth?: number;
 }) {
   const theme = useTheme();
-  const stroke = color ?? theme.chart.series[0] ?? theme.m3.color.primary;
+  const d = theme.design;
+  const stroke = color ?? theme.chart.series[0] ?? d.color.primary;
   const min = Math.min(...values, 0);
   const max = Math.max(...values, 1);
   const range = max - min || 1;
@@ -857,6 +880,7 @@ export const MiniLineChart = React.memo(function MiniLineChart({
   animate?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const chartSettings = useChartSettings();
   const resolvedAnimate = animate ?? chartSettings.animate;
   const gradientId = useId().replace(/[^a-zA-Z0-9]/g, '');
@@ -877,7 +901,7 @@ export const MiniLineChart = React.memo(function MiniLineChart({
     () => limitPoints(points, chartSettings.maxPoints),
     [points, chartSettings.maxPoints],
   );
-  const stroke = color ?? theme.chart.series[0] ?? theme.m3.color.primary;
+  const stroke = color ?? theme.chart.series[0] ?? d.color.primary;
   const padding = 3;
   const innerWidth = Math.max(0, width - padding * 2);
   const innerHeight = Math.max(0, height - padding * 2);
@@ -932,8 +956,9 @@ export const MiniBars = React.memo(function MiniBars({
   style?: StyleProp<ViewStyle>;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [width, setWidth] = useState(0);
-  const fill = color ?? theme.chart.series[0] ?? theme.m3.color.primary;
+  const fill = color ?? theme.chart.series[0] ?? d.color.primary;
   const max = Math.max(1, ...points.map((point) => point.value));
   const slot = points.length > 0 ? width / points.length : 0;
   const barWidth = Math.max(4, slot * 0.55);
@@ -957,7 +982,7 @@ export const MiniBars = React.memo(function MiniBars({
                   fill={fill}
                   opacity={isMax ? 1 : 0.35}
                 />
-                <SvgText x={x + barWidth / 2} y={height - 2} fill={theme.m3.color.onSurfaceVariant} fontSize={9} textAnchor="middle">
+                <SvgText x={x + barWidth / 2} y={height - 2} fill={d.color.mutedInk} fontSize={9} textAnchor="middle">
                   {point.label}
                 </SvgText>
               </G>
@@ -994,10 +1019,11 @@ export const BarList = React.memo(function BarList({
   style?: StyleProp<ViewStyle>;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const denominator = Math.max(1, max ?? total ?? Math.max(...items.map((item) => item.value), 1));
   return (
-    <View style={[{ gap: theme.spacing.md }, style]}>
+    <View style={[{ gap: d.space.item }, style]}>
       {items.map((item) => {
         const ratio = Math.min(1, item.value / denominator);
         return (
@@ -1005,24 +1031,26 @@ export const BarList = React.memo(function BarList({
             key={item.id}
             onPress={item.onPress}
             disabled={!item.onPress}
-            style={{ gap: 5 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacing.sm }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm, flex: 1, minWidth: 0 }}>
-                <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: item.color ?? theme.chart.series[0] }} />
-                <AppText variant="bodySmall" numberOfLines={1} style={{ flex: 1 }}>
+            accessibilityRole={item.onPress ? 'button' : undefined}
+            accessibilityLabel={`${item.label}, ${money.format(item.value, { compact: true })}`}
+            style={{ gap: d.space.tight }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, flex: 1, minWidth: 0 }}>
+                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: item.color ?? theme.chart.series[0] }} />
+                <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
                   {item.label}
                 </AppText>
               </View>
-              <AppText variant="numericCaption" tone="secondary">
+              <AppText variant="money" style={{ color: d.color.ink }}>
                 {money.format(item.value, { compact: true })}
               </AppText>
             </View>
-            <View style={{ height: 6, borderRadius: 3, backgroundColor: theme.m3.color.surfaceContainerHighest, overflow: 'hidden' }}>
+            <View style={{ height: d.size.progressTrack, borderRadius: d.shape.track, backgroundColor: d.color.mutedSurface, overflow: 'hidden' }}>
               <View
                 style={{
                   width: `${Math.max(2, ratio * 100)}%`,
                   height: '100%',
-                  borderRadius: 3,
+                  borderRadius: d.shape.track,
                   backgroundColor: item.color ?? theme.chart.series[0],
                 }}
               />
@@ -1044,16 +1072,17 @@ export function ChartLegend({
   style?: StyleProp<ViewStyle>;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={[{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.spacing.md }, style]}>
+    <View style={[{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.space.block }, style]}>
       {items.map((item) => (
-        <View key={item.label} style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+        <View key={item.label} style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.tight }}>
           {item.dot ? (
-            <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: item.color }} />
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: item.color }} />
           ) : (
             <View style={{ width: 16, height: 2, borderRadius: 1, backgroundColor: item.color, opacity: item.dashed ? 0.7 : 1 }} />
           )}
-          <AppText variant="caption" tone="muted">
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             {item.label}
           </AppText>
         </View>
@@ -1088,45 +1117,50 @@ export const FlowBars = React.memo(function FlowBars({
   style?: StyleProp<ViewStyle>;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const max = Math.max(1, ...items.map((item) => item.value));
   return (
-    <View style={[{ gap: theme.spacing.md }, style]}>
-      <View style={{ gap: 4 }}>
-        <AppText variant="label" tone="muted">
+    <View style={[{ gap: d.space.block }, style]}>
+      <View style={{ gap: d.space.tight }}>
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
           {totalLabel}
         </AppText>
-        <AppText variant="numericMedium">{money.format(totalValue, { compact: false })}</AppText>
+        <AppText variant="metric" style={{ color: d.color.ink }}>
+          {money.format(totalValue, { compact: false })}
+        </AppText>
       </View>
       <View
         style={{
-          height: 6,
-          borderRadius: 3,
-          backgroundColor: theme.chart.series[0] ?? theme.m3.color.primary,
+          height: d.size.progressTrack,
+          borderRadius: d.shape.track,
+          backgroundColor: theme.chart.series[0] ?? d.color.primary,
           opacity: 0.9,
           width: '100%',
         }}
       />
-      <View style={{ gap: theme.spacing.md, marginTop: theme.spacing.xs }}>
+      <View style={{ gap: d.space.item }}>
         {items.map((item) => {
           const ratio = item.value / max;
           return (
-            <View key={item.id} style={{ gap: 5 }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-                  <View style={{ width: 3, height: 14, borderRadius: 2, backgroundColor: item.color }} />
-                  <AppText variant="bodySmall">{item.label}</AppText>
+            <View key={item.id} style={{ gap: d.space.tight }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: d.space.related }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, flex: 1, minWidth: 0 }}>
+                  <View style={{ width: 3, height: 16, borderRadius: 2, backgroundColor: item.color }} />
+                  <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+                    {item.label}
+                  </AppText>
                 </View>
-                <AppText variant="numericCaption" tone="secondary">
+                <AppText variant="money" style={{ color: d.color.ink }}>
                   {money.format(item.value, { compact: false })}
                 </AppText>
               </View>
-              <View style={{ height: 6, borderRadius: 3, backgroundColor: theme.m3.color.surfaceContainerHighest, overflow: 'hidden' }}>
+              <View style={{ height: d.size.progressTrack, borderRadius: d.shape.track, backgroundColor: d.color.mutedSurface, overflow: 'hidden' }}>
                 <View
                   style={{
                     width: `${Math.max(2, ratio * 100)}%`,
                     height: '100%',
-                    borderRadius: 3,
+                    borderRadius: d.shape.track,
                     backgroundColor: item.color,
                     opacity: 0.95,
                   }}

@@ -1,21 +1,25 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { IconName, ListGroup, ListRow, Row, ScrollScreen, ScreenHeader, SectionHeader } from '@/components/ui/layout';
-import { AppText, MoneyText } from '@/components/ui/text';
-import { Button, Chip, IconButton } from '@/components/ui/controls';
-import { EmptyState, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
+import { Divider, IconName, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { AppText } from '@/components/ui/text';
+import { IconButton, SegmentedControl } from '@/components/ui/controls';
+import { LedgerRow } from '@/components/ui/primitives';
+import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
 import { Field, FormSheet, PickerSheet } from '@/components/ui/sheets';
+import { COLOR_CHOICES, ColorField } from '@/components/ui/ColorField';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
-import { useMoney } from '@/hooks/useMoney';
 import { toast } from '@/stores/ui.store';
 import { buildCategoryTree, createCategory, deleteCategory, listCategories, updateCategory } from '@/services/categories.service';
 import { getCategoryBreakdown } from '@/services/analytics.service';
 import { getPeriodRange } from '@/utils/date';
 import type { Category } from '@/db/schema';
+
+const DEFAULT_CATEGORY_COLOR = COLOR_CHOICES[0]!;
 
 const ICON_CHOICES: IconName[] = [
   'restaurant-outline', 'cart-outline', 'car-outline', 'bag-handle-outline', 'receipt-outline', 'repeat-outline',
@@ -24,26 +28,32 @@ const ICON_CHOICES: IconName[] = [
   'trending-up-outline', 'gift-outline', 'add-circle-outline', 'ellipsis-horizontal-outline',
 ];
 
-const COLOR_CHOICES = [
-  '#FF3D8B', '#FF647C', '#FF8FA8', '#F472B6', '#E879F9',
-  '#FF9F0A', '#F5B84B', '#FFD60A', '#FFB547',
-  '#42D392', '#22C55E', '#6EE7A8', '#5EDBA6', '#14B8A6',
-  '#5E9BFF', '#6FB4FF', '#3B82F6', '#8B8CFF', '#B79CFF', '#C4A9FF', '#8B5CF6', '#929AA8',
-];
+function iconLabel(icon: string): string {
+  const words = icon.replace('-outline', '').replace(/-/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
-/** Manage categories and subcategories, with live spend for the current month. */
+/**
+ * Manage categories and subcategories, with live spend for the current month.
+ *
+ * Preferences template (§06): type switch → parent/child list with hairline
+ * dividers → editor sheet with labelled fields, colour and icon pickers.
+ */
 export default function CategoriesScreen() {
   const theme = useTheme();
-  const money = useMoney();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const [tab, setTab] = useState<'expense' | 'income'>('expense');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<Category | null>(null);
   const [parentId, setParentId] = useState<string | null>(null);
+  const [formType, setFormType] = useState<'expense' | 'income'>('expense');
   const [name, setName] = useState('');
   const [icon, setIcon] = useState<IconName>('pricetag-outline');
-  const [color, setColor] = useState(COLOR_CHOICES[0]!);
-  const [colorDraft, setColorDraft] = useState(COLOR_CHOICES[0]!);
+  const [color, setColor] = useState(DEFAULT_CATEGORY_COLOR);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [parentPickerOpen, setParentPickerOpen] = useState(false);
+  const [formKey, setFormKey] = useState(0);
 
   const query = useQuery(async () => {
     const [categories, breakdown] = await Promise.all([
@@ -53,26 +63,81 @@ export default function CategoriesScreen() {
     return { categories, spendById: new Map(breakdown.rows.map((row) => [row.categoryId ?? 'none', row])) };
   }, []);
 
-  const tree = useMemo(() => buildCategoryTree(query.data?.categories.filter((category) => category.type === tab) ?? []), [query.data, tab]);
+  const allCategories = useMemo(() => query.data?.categories ?? [], [query.data?.categories]);
+
+  const categories = useMemo(
+    () => allCategories.filter((category) => category.type === tab && !category.isArchived),
+    [allCategories, tab],
+  );
+
+  const tree = useMemo(() => buildCategoryTree(categories), [categories]);
+
+  const editingHasChildren = Boolean(editing && allCategories.some((category) => category.parentId === editing.id));
+  const showParentPicker = !editing || !editingHasChildren;
+
+  const parentOptions = useMemo(
+    () =>
+      allCategories.filter(
+        (category) =>
+          !category.parentId &&
+          !category.isArchived &&
+          category.type === formType &&
+          category.id !== editing?.id,
+      ),
+    [allCategories, editing?.id, formType],
+  );
+
+  const parentItems = useMemo(
+    () => [
+      { id: '__none__', label: 'Top level (no parent)', icon: 'remove-outline' as IconName },
+      ...parentOptions.map((category) => ({
+        id: category.id,
+        label: category.name,
+        icon: (category.icon as IconName) || 'pricetag-outline',
+        color: category.color,
+      })),
+    ],
+    [parentOptions],
+  );
+
+  const selectedParent = parentId ? allCategories.find((category) => category.id === parentId) : undefined;
+  const parentLabel = selectedParent?.name ?? 'Top level (no parent)';
 
   const openEditor = (category: Category | null, parent: string | null) => {
+    const parentCategory = parent ? allCategories.find((entry) => entry.id === parent) : undefined;
     setEditing(category);
-    setParentId(parent);
+    setParentId(category?.parentId ?? parent);
+    setFormType(category?.type ?? parentCategory?.type ?? tab);
     setName(category?.name ?? '');
     setIcon((category?.icon as IconName) ?? 'pricetag-outline');
-    setColor(category?.color ?? COLOR_CHOICES[0]!);
-    setColorDraft(category?.color ?? COLOR_CHOICES[0]!);
+    setColor(category?.color ?? DEFAULT_CATEGORY_COLOR);
+    setIconPickerOpen(false);
+    setParentPickerOpen(false);
+    setFormKey((value) => value + 1);
     setEditorOpen(true);
+  };
+
+  const handleTypeChange = (next: 'expense' | 'income') => {
+    setFormType(next);
+    if (parentId) {
+      const parentCategory = allCategories.find((category) => category.id === parentId);
+      if (!parentCategory || parentCategory.type !== next) setParentId(null);
+    }
   };
 
   const save = async () => {
     try {
       if (!name.trim()) throw new Error('Give the category a name.');
       if (editing) {
-        await updateCategory(editing.id, { name: name.trim(), icon, color });
+        await updateCategory(editing.id, {
+          name: name.trim(),
+          icon,
+          color,
+          ...(showParentPicker ? { parentId } : {}),
+        });
         toast.success('Category updated');
       } else {
-        await createCategory({ name: name.trim(), icon, color, parentId, type: tab });
+        await createCategory({ name: name.trim(), icon, color, parentId, type: formType });
         toast.success('Category created');
       }
       setEditorOpen(false);
@@ -89,75 +154,123 @@ export default function CategoriesScreen() {
       tone: 'danger',
     });
     if (!ok) return;
-    const result = await deleteCategory(category.id);
-    toast.show(`Category deleted · ${result.reassigned} transaction${result.reassigned === 1 ? '' : 's'} reassigned`);
+    try {
+      const result = await deleteCategory(category.id);
+      toast.show(`Category deleted · ${result.reassigned} transaction${result.reassigned === 1 ? '' : 's'} reassigned`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not delete category');
+    }
   };
+
+  const subcategoryCount = tree.reduce((sum, entry) => sum + entry.children.length, 0);
+  const childInset = d.space.roomy + d.size.ledgerIcon + d.size.ledgerRowGap;
 
   return (
     <ScrollScreen>
       <ScreenHeader
         title="Categories"
-        subtitle={`${tree.length} top-level · ${tree.reduce((sum, entry) => sum + entry.children.length, 0)} subcategories`}
+        subtitle={query.data ? `${tree.length} top-level · ${subcategoryCount} subcategories` : 'Spending and income categories'}
         right={<IconButton icon="add" onPress={() => openEditor(null, null)} accessibilityLabel="Add category" />}
       />
 
-      <Row gap="sm" style={{ marginBottom: theme.spacing.lg }}>
-        <Chip label="Expense" selected={tab === 'expense'} onPress={() => setTab('expense')} />
-        <Chip label="Income" selected={tab === 'income'} onPress={() => setTab('income')} />
-      </Row>
+      <View style={{ gap: layout.sectionGap }}>
+        <SegmentedControl
+          options={[
+            { value: 'expense', label: 'Expense' },
+            { value: 'income', label: 'Income' },
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
 
-      {query.loading && !query.data ? (
-        <LoadingBlock label="Loading categories…" />
-      ) : tree.length === 0 ? (
-        <EmptyState icon="pricetags-outline" title="No categories" message="Create your first category to organise spending." actionLabel="Add category" onAction={() => openEditor(null, null)} />
-      ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          {tree.map((parent) => {
-            const spend = query.data?.spendById.get(parent.id);
-            return (
-              <View key={parent.id}>
-                <ListGroup>
-                  <ListRow
+        {query.loading && !query.data ? (
+          <LoadingBlock label="Loading categories…" />
+        ) : query.error && !query.data ? (
+          <ErrorBlock message={query.error.message} onRetry={query.refresh} />
+        ) : tree.length === 0 ? (
+          <EmptyState
+            title="No categories"
+            message={
+              tab === 'income'
+                ? 'Create your first income category to organise where money comes from.'
+                : 'Create your first category to organise spending.'
+            }
+            actionLabel="Add category"
+            onAction={() => openEditor(null, null)}
+          />
+        ) : (
+          <View>
+            {tree.map((parent, parentIndex) => {
+              const spend = query.data?.spendById.get(parent.id);
+              const parentMeta = `${parent.type === 'income' ? 'Income' : 'Expense'} · ${
+                spend ? `${spend.count} transaction${spend.count === 1 ? '' : 's'} this month` : 'No spending this month'
+              }`;
+
+              return (
+                <View key={parent.id}>
+                  {parentIndex > 0 ? <Divider /> : null}
+                  <LedgerRow
                     title={parent.name}
-                    subtitle={spend ? `${spend.count} transactions this month` : 'No spending this month'}
-                    icon={parent.icon as IconName}
+                    subtitle={parentMeta}
+                    amountMinor={spend?.total}
+                    amountTone="neutral"
+                    showSign={false}
+                    icon={(parent.icon as IconName) || 'pricetag-outline'}
                     iconColor={parent.color}
-                    value={spend ? <MoneyText amount={spend.total} variant="numericCaption" tone="neutral" /> : undefined}
                     onPress={() => openEditor(parent, null)}
+                    accessibilityHint="Opens the category editor"
                   />
                   {parent.children.map((child) => {
                     const childSpend = query.data?.spendById.get(child.id);
+                    const childMeta = `${child.type === 'income' ? 'Income' : 'Expense'} · ${
+                      childSpend ? `${childSpend.count} transaction${childSpend.count === 1 ? '' : 's'} this month` : 'No spending this month'
+                    }`;
                     return (
-                      <ListRow
-                        key={child.id}
-                        title={child.name}
-                        subtitle={childSpend ? `${childSpend.count} transactions` : 'Subcategory'}
-                        icon={child.icon as IconName}
-                        iconColor={child.color}
-                        compact
-                        value={childSpend ? <MoneyText amount={childSpend.total} variant="numericCaption" tone="muted" /> : undefined}
-                        onPress={() => openEditor(child, parent.id)}
-                      />
+                      <React.Fragment key={child.id}>
+                        <Divider inset={childInset} />
+                        <LedgerRow
+                          title={child.name}
+                          subtitle={childMeta}
+                          amountMinor={childSpend?.total}
+                          amountTone="neutral"
+                          showSign={false}
+                          icon={(child.icon as IconName) || 'pricetag-outline'}
+                          iconColor={child.color}
+                          onPress={() => openEditor(child, parent.id)}
+                          accessibilityHint="Opens the category editor"
+                          style={{ paddingLeft: d.space.roomy }}
+                        />
+                      </React.Fragment>
                     );
                   })}
-                  <ListRow
-                    title="Add subcategory"
-                    icon="add-circle-outline"
-                    iconColor={theme.colors.muted}
-                    compact
+                  <Divider inset={childInset} />
+                  <Pressable
                     onPress={() => openEditor(null, parent.id)}
-                  />
-                </ListGroup>
-              </View>
-            );
-          })}
-        </View>
-      )}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Add subcategory under ${parent.name}`}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: d.size.ledgerRowGap,
+                      paddingLeft: d.space.roomy,
+                      paddingVertical: d.space.related,
+                      minHeight: d.size.touchTarget + d.space.related,
+                      backgroundColor: pressed ? d.color.pressed : 'transparent',
+                    })}>
+                    <View style={{ width: d.size.ledgerIcon, height: d.size.ledgerIcon, alignItems: 'center', justifyContent: 'center' }}>
+                      <Ionicons name="add" size={d.size.iconRow} color={d.color.primary} accessible={false} />
+                    </View>
+                    <AppText variant="action" style={{ color: d.color.primary }}>
+                      Add subcategory
+                    </AppText>
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
+        )}
 
-      <View style={{ marginTop: theme.spacing.xl }}>
-        <InfoBanner
-          message="Subcategories roll up into their parent everywhere: dashboards, budgets and reports. Drill into a parent to see the breakdown."
-        />
+        <InfoBanner message="Subcategories roll up into their parent everywhere: dashboards, budgets and reports. Drill into a parent to see the breakdown." />
       </View>
 
       <FormSheet
@@ -169,96 +282,126 @@ export default function CategoriesScreen() {
         destructive={Boolean(editing)}
         onDelete={editing ? () => { setEditorOpen(false); void remove(editing); } : undefined}>
         <Field label="Name" value={name} onChangeText={setName} placeholder="e.g. Groceries" autoFocus />
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="captionMedium" tone="secondary">
+
+        {!editing ? (
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Type
+            </AppText>
+            <SegmentedControl
+              options={[
+                { value: 'expense', label: 'Expense' },
+                { value: 'income', label: 'Income' },
+              ]}
+              value={formType}
+              onChange={handleTypeChange}
+            />
+          </View>
+        ) : null}
+
+        {showParentPicker ? (
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Parent category
+            </AppText>
+            <Pressable
+              onPress={() => setParentPickerOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel={`Parent category: ${parentLabel}`}
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: d.space.item,
+                minHeight: d.size.field,
+                paddingHorizontal: d.size.fieldHorizontalInset,
+                borderRadius: d.shape.input,
+                borderWidth: 1,
+                borderColor: d.color.outline,
+                backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+              })}>
+              <Ionicons name="folder-outline" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+              <AppText variant="body" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+                {parentLabel}
+              </AppText>
+              <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+            </Pressable>
+          </View>
+        ) : null}
+
+        <View style={{ gap: d.space.tight }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
             Icon
           </AppText>
           <Pressable
             onPress={() => setIconPickerOpen(true)}
-            android_ripple={{ color: theme.colors.ripple }}
-            style={{
+            accessibilityRole="button"
+            accessibilityLabel={`Icon: ${iconLabel(icon)}. Change icon`}
+            style={({ pressed }) => ({
               flexDirection: 'row',
               alignItems: 'center',
-              gap: theme.spacing.md,
-              padding: theme.spacing.md,
-              borderRadius: theme.radius.md,
-              backgroundColor: theme.colors.inputBackground,
-            }}>
-            <View style={{ width: 36, height: 36, borderRadius: theme.radius.md, backgroundColor: `${color}22`, alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name={icon} size={18} color={color} />
-            </View>
-            <AppText variant="bodySmall" tone="secondary" style={{ flex: 1 }}>
-              Tap to change icon
-            </AppText>
-            <Ionicons name="chevron-forward" size={16} color={theme.colors.muted} />
-          </Pressable>
-        </View>
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="captionMedium" tone="secondary">
-            Colour
-          </AppText>
-          <Row gap="sm" wrap>
-            {COLOR_CHOICES.map((choice) => (
-              <Pressable
-                key={choice}
-                onPress={() => {
-                  setColor(choice);
-                  setColorDraft(choice);
-                }}
-                style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: 16,
-                  backgroundColor: choice,
-                  borderWidth: color === choice ? 3 : 0,
-                  borderColor: theme.colors.text,
-                }}
-              />
-            ))}
-          </Row>
-          <Row gap="sm" align="center">
-            <View style={{ flex: 1 }}>
-              <Field
-                label="Custom colour"
-                value={colorDraft}
-                onChangeText={(value) => {
-                  setColorDraft(value);
-                  const clean = value.trim().replace('#', '');
-                  if (/^[0-9a-fA-F]{6}$/.test(clean)) setColor(`#${clean.toUpperCase()}`);
-                }}
-                placeholder="#FF3D8B"
-              />
-            </View>
+              gap: d.space.item,
+              minHeight: d.size.field,
+              paddingHorizontal: d.size.fieldHorizontalInset,
+              borderRadius: d.shape.input,
+              borderWidth: 1,
+              borderColor: d.color.outline,
+              backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+            })}>
             <View
               style={{
-                width: 42,
-                height: 42,
-                borderRadius: 21,
-                backgroundColor: color,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.borderStrong,
-              }}
-            />
-          </Row>
-          <AppText variant="caption" tone="muted">
-            Pick a swatch or paste any 6-digit hex — the colour follows the category through charts, lists and budgets.
-          </AppText>
+                width: d.size.ledgerIcon,
+                height: d.size.ledgerIcon,
+                borderRadius: d.shape.categoryTile,
+                backgroundColor: d.color.surface,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}>
+              <Ionicons name={icon} size={d.size.iconRow} color={color} accessible={false} />
+            </View>
+            <AppText variant="body" style={{ flex: 1, color: d.color.ink }}>
+              Tap to change icon
+            </AppText>
+            <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+          </Pressable>
         </View>
+
+        <ColorField
+          key={formKey}
+          label="Colour"
+          value={color}
+          onChange={setColor}
+          hint="Pick a swatch or paste any 6-digit hex — the colour follows the category through charts, lists and budgets."
+        />
       </FormSheet>
 
       <PickerSheet
         visible={iconPickerOpen}
         onClose={() => setIconPickerOpen(false)}
         title="Choose icon"
-        items={ICON_CHOICES.map((choice) => ({ id: choice, label: choice.replace('-outline', '').replace(/-/g, ' '), icon: choice, color }))}
+        items={ICON_CHOICES.map((choice) => ({
+          id: choice,
+          label: iconLabel(choice),
+          icon: choice,
+          color,
+        }))}
         selectedId={icon}
         onSelect={(item) => {
           setIcon(item.id as IconName);
           setIconPickerOpen(false);
         }}
       />
+
+      <PickerSheet
+        visible={parentPickerOpen}
+        onClose={() => setParentPickerOpen(false)}
+        title="Parent category"
+        items={parentItems}
+        selectedId={parentId ?? '__none__'}
+        onSelect={(item) => {
+          setParentId(item.id === '__none__' ? null : item.id);
+          setParentPickerOpen(false);
+        }}
+      />
     </ScrollScreen>
   );
 }
-
-export const CategoryScreenStyles = StyleSheet.create({ hidden: { display: 'none' } });

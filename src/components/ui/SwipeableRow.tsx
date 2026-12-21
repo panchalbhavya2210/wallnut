@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useTheme } from '@/theme/theme';
@@ -40,6 +40,7 @@ export function SwipeableRow({
   enabled?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const translateX = useSharedValue(0);
   const startX = useSharedValue(0);
 
@@ -80,7 +81,7 @@ export function SwipeableRow({
           } else if (offset < -ACTION_WIDTH * 0.7 && actionsRef.current.rightAction) {
             runOnJS(trigger)('right');
           } else {
-            translateX.value = withSpring(0, { damping: 24, stiffness: 260 });
+            translateX.value = withTiming(0, { duration: theme.motion.fast });
           }
         }),
     [enabled, translateX, startX, trigger],
@@ -94,11 +95,11 @@ export function SwipeableRow({
         <View
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: leftAction.background ?? `${theme.m3.color.primary}22`, alignItems: 'flex-start', justifyContent: 'center', paddingLeft: 22 },
+            { backgroundColor: leftAction.background ?? d.color.focal, alignItems: 'flex-start', justifyContent: 'center', paddingLeft: 22 },
           ]}>
-          <View style={{ alignItems: 'center', gap: 2, width: ACTION_WIDTH - 20 }}>
-            <Ionicons name={leftAction.icon} size={20} color={leftAction.color ?? theme.m3.color.primary} />
-            <AppText variant="labelSmall" style={{ color: leftAction.color ?? theme.m3.color.primary }}>
+          <View style={{ alignItems: 'center', gap: d.space.micro, width: ACTION_WIDTH - 20 }}>
+            <Ionicons name={leftAction.icon} size={d.size.iconRow} color={leftAction.color ?? d.color.onFocal} />
+            <AppText variant="action" style={{ color: leftAction.color ?? d.color.onFocal }}>
               {leftAction.label}
             </AppText>
           </View>
@@ -108,18 +109,18 @@ export function SwipeableRow({
         <View
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: rightAction.background ?? theme.m3.color.error, alignItems: 'flex-end', justifyContent: 'center', paddingRight: 22 },
+            { backgroundColor: rightAction.background ?? d.color.expense, alignItems: 'flex-end', justifyContent: 'center', paddingRight: 22 },
           ]}>
-          <View style={{ alignItems: 'center', gap: 2, width: ACTION_WIDTH - 20 }}>
-            <Ionicons name={rightAction.icon} size={20} color={rightAction.color ?? theme.m3.color.onError} />
-            <AppText variant="labelSmall" style={{ color: rightAction.color ?? theme.m3.color.onError }}>
+          <View style={{ alignItems: 'center', gap: d.space.micro, width: ACTION_WIDTH - 20 }}>
+            <Ionicons name={rightAction.icon} size={d.size.iconRow} color={rightAction.color ?? d.color.onExpense} />
+            <AppText variant="action" style={{ color: rightAction.color ?? d.color.onExpense }}>
               {rightAction.label}
             </AppText>
           </View>
         </View>
       ) : null}
       <GestureDetector gesture={pan}>
-        <Animated.View style={[{ backgroundColor: theme.colors.background }, rowStyle]}>{children}</Animated.View>
+        <Animated.View style={[{ backgroundColor: d.color.canvas }, rowStyle]}>{children}</Animated.View>
       </GestureDetector>
     </View>
   );

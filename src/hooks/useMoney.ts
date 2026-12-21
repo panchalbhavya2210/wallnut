@@ -11,7 +11,12 @@ export interface MoneyFormat {
   currency: string;
   grouping: 'indian' | 'western';
   percent: (value: number, digits?: number) => string;
+  /** True while Privacy Mode is masking values. */
+  hidden: boolean;
 }
+
+/** Constant mask used by Privacy Mode — never leaks digit count or sign. */
+export const PRIVACY_MASK = '••••';
 
 export function useMoney(): MoneyFormat {
   const currency = useSettingsStore((state) => state.general.currency);
@@ -23,19 +28,24 @@ export function useMoney(): MoneyFormat {
     () => ({
       currency,
       grouping,
+      hidden: hideAmounts,
       format: (minor, options = {}) => {
-        const text = formatMoney(minor, {
+        // Privacy Mode: replace values at the single formatting chokepoint with
+        // a constant mask before rendering, so no screen can leak a figure,
+        // its sign, its magnitude or its currency.
+        if (hideAmounts) return PRIVACY_MASK;
+        return formatMoney(minor, {
           currency,
           grouping,
           decimals: options.decimals ?? (showDecimals ? 2 : 'auto'),
           ...options,
         });
-        // Privacy mode: mask digits at the single formatting chokepoint so no
-        // screen can leak an amount by formatting it directly.
-        return hideAmounts ? text.replace(/\d/g, '•') : text;
       },
       parse: (input) => parseMoney(input),
-      percent: formatPercent,
+      percent: (value, digits) => {
+        if (hideAmounts) return PRIVACY_MASK;
+        return formatPercent(value, digits);
+      },
     }),
     [currency, grouping, showDecimals, hideAmounts],
   );

@@ -1,13 +1,15 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 import { router } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { KeyValueRow, ListGroup, ListRow, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { MetricPanel, Section } from '@/components/ui/primitives';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { Gauge } from '@/components/Gauge';
-import { LoadingBlock } from '@/components/ui/feedback';
+import { ProgressBar } from '@/components/ui/controls';
+import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
 import { ForecastCard } from '@/components/ForecastCard';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
@@ -19,11 +21,14 @@ import { listAccounts } from '@/services/accounts.service';
 import { formatDayMonth } from '@/utils/date';
 
 /**
- * Outlook — the forward-looking report: safe to spend, the deterministic
- * month-end forecast, and every scheduled payment on the horizon.
+ * Outlook — the forward-looking report (DESIGN.md §06/§08): safe to spend as
+ * the focal answer, a single labelled linear track for its share of available
+ * cash, the deterministic ForecastCard, and upcoming scheduled items.
  */
 export default function OutlookReportScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
 
@@ -39,132 +44,149 @@ export default function OutlookReportScreen() {
 
   const data = query.data;
 
+  const horizon = data
+    ? data.safe.nextIncomeDate
+      ? `Until ${data.safe.nextIncomeLabel ?? 'your next income'} on ${formatDayMonth(new Date(data.safe.nextIncomeDate))}`
+      : `${data.safe.days} day${data.safe.days === 1 ? '' : 's'} to the end of this cycle`
+    : '';
+
+  const safeShare = data && data.safe.available > 0 ? (data.safe.safe / Math.max(1, data.safe.available)) * 100 : 0;
+
   return (
     <ScrollScreen>
       <ScreenHeader title="Outlook" subtitle="What's coming and what's safe to spend" />
 
-      {query.loading || !data ? (
+      {query.error && !data ? (
+        <ErrorBlock message={query.error.message} onRetry={query.refresh} />
+      ) : query.loading || !data ? (
         <LoadingBlock label="Looking ahead…" />
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          <Card>
-            <AppText variant="label" tone="muted">
-              SAFE TO SPEND
-            </AppText>
-            <View style={{ alignItems: 'center', marginVertical: theme.spacing.md }}>
-              <Gauge
-                progress={data.safe.available > 0 ? Math.max(0, Math.min(100, (data.safe.safe / Math.max(1, data.safe.available)) * 100)) : 0}
-                size={150}
-                thickness={14}
-                tone={data.safe.safe > 0 ? 'accent' : 'negative'}
-                label={money.format(data.safe.safe, { compact: true })}
-                caption="safe to spend"
+        <View style={{ gap: layout.sectionGap }}>
+          <MetricPanel
+            variant="focal"
+            label="Safe to spend"
+            value={
+              <MoneyText
+                amount={data.safe.safe}
+                variant="display"
+                tone="neutral"
+                style={{ color: d.color.onFocal }}
               />
-            </View>
-            <AppText variant="numericMedium" tone={data.safe.safe > 0 ? 'positive' : 'negative'} style={{ textAlign: 'center' }}>
-              {money.format(data.safe.perDay)}/day
-            </AppText>
-            <AppText variant="caption" tone="muted" style={{ textAlign: 'center', marginTop: 4 }}>
-              {data.safe.nextIncomeDate
-                ? `until ${data.safe.nextIncomeLabel ?? 'your next income'} on ${formatDayMonth(new Date(data.safe.nextIncomeDate))}`
-                : `${data.safe.days} days to the end of this month's cycle`}
-            </AppText>
+            }
+            qualifier={horizon}
+            supporting={
+              <View style={{ gap: d.space.item }}>
+                <AppText variant="body" style={{ color: d.color.onFocal }}>
+                  {money.hidden
+                    ? 'Amounts hidden while privacy mode is on.'
+                    : `That works out to ${money.format(data.safe.perDay)}/day after upcoming bills, planned savings and budgets.`}
+                </AppText>
+                {!money.hidden && data.safe.available > 0 ? (
+                  <View style={{ gap: d.space.tight }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: d.space.related,
+                      }}>
+                      <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                        Share of available cash
+                      </AppText>
+                      <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                        {money.percent(safeShare, 0)}
+                      </AppText>
+                    </View>
+                    <ProgressBar
+                      progress={Math.max(0, Math.min(100, safeShare))}
+                      height={d.size.progressTrack}
+                      color={d.color.primary}
+                      trackColor={hexToRgba(d.color.onFocal, 0.16)}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            }
+          />
 
-            <View style={{ marginTop: theme.spacing.lg, gap: 2 }}>
-              <Row justify="space-between" style={{ paddingVertical: 6 }}>
-                <AppText variant="caption" tone="muted">
-                  Available cash
-                </AppText>
-                <AppText variant="numericCaption">{money.format(data.safe.available)}</AppText>
-              </Row>
-              <Row justify="space-between" style={{ paddingVertical: 6 }}>
-                <AppText variant="caption" tone="muted">
-                  Upcoming bills
-                </AppText>
-                <AppText variant="numericCaption" tone="negative">
-                  − {money.format(data.safe.upcomingBills)}
-                </AppText>
-              </Row>
-              <Row justify="space-between" style={{ paddingVertical: 6 }}>
-                <AppText variant="caption" tone="muted">
-                  Planned goal savings
-                </AppText>
-                <AppText variant="numericCaption" tone="negative">
-                  − {money.format(data.safe.plannedSavings)}
-                </AppText>
-              </Row>
-              <Row justify="space-between" style={{ paddingVertical: 6 }}>
-                <AppText variant="caption" tone="muted">
-                  Remaining budget commitments
-                </AppText>
-                <AppText variant="numericCaption" tone="negative">
-                  − {money.format(data.safe.budgetCommitments)}
-                </AppText>
-              </Row>
-            </View>
-          </Card>
+          {!money.hidden && data.safe.safe <= 0 ? (
+            <InfoBanner
+              tone="warning"
+              message="Available cash is fully set aside for upcoming bills, planned savings and budget commitments until the next income."
+            />
+          ) : null}
+
+          <Section title="How it adds up">
+            <ListGroup>
+              <KeyValueRow
+                label="Available cash"
+                value={<MoneyText amount={data.safe.available} variant="money" tone="neutral" showSign={false} />}
+              />
+              <KeyValueRow
+                label="Upcoming bills"
+                value={<MoneyText amount={-data.safe.upcomingBills} variant="money" tone="negative" />}
+              />
+              <KeyValueRow
+                label="Planned goal savings"
+                value={<MoneyText amount={-data.safe.plannedSavings} variant="money" tone="negative" />}
+              />
+              <KeyValueRow
+                label="Remaining budget commitments"
+                value={<MoneyText amount={-data.safe.budgetCommitments} variant="money" tone="negative" />}
+              />
+            </ListGroup>
+          </Section>
 
           <ForecastCard forecast={data.forecast} />
 
-          <Card>
-            <AppText variant="label" tone="muted">
-              UPCOMING · NEXT 14 ITEMS
-            </AppText>
-            {data.upcoming.length === 0 ? (
-              <AppText variant="bodySmall" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-                Nothing scheduled yet. Add recurring payments to make this report useful.
-              </AppText>
-            ) : (
-              <View style={{ marginTop: theme.spacing.sm }}>
-                {data.upcoming.map((entry) => (
-                  <Pressable
-                    key={`${entry.recurring.id}-${entry.recurring.nextDate}`}
-                    onPress={() => router.push('/recurring')}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md, paddingVertical: 10 }}>
-                    <View
-                      style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: theme.radius.md,
-                        backgroundColor:
-                          entry.recurring.type === 'income' ? `${theme.colors.positive}22` : `${theme.colors.negative}18`,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}>
-                      <Ionicons
-                        name={entry.recurring.type === 'income' ? 'arrow-down-outline' : 'arrow-up-outline'}
-                        size={16}
-                        color={entry.recurring.type === 'income' ? theme.colors.positive : theme.colors.negative}
+          <Section
+            title="Upcoming obligations"
+            actionLabel="Recurring"
+            onAction={() => router.push('/recurring')}>
+            <View style={{ gap: d.space.related }}>
+              {data.upcoming.length === 0 ? (
+                <EmptyState
+                  compact
+                  title="Nothing scheduled yet"
+                  message="Add recurring payments to see upcoming obligations here."
+                />
+              ) : (
+                <View style={{ gap: d.space.related }}>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                    Next {data.upcoming.length} scheduled item{data.upcoming.length === 1 ? '' : 's'}, in due-date order.
+                  </AppText>
+                  <ListGroup>
+                    {data.upcoming.map((entry) => (
+                      <ListRow
+                        key={`${entry.recurring.id}-${entry.recurring.nextDate}`}
+                        title={entry.recurring.merchant}
+                        subtitle={`${entry.overdue ? 'Due now · ' : ''}${formatDayMonth(entry.nextDate)}${
+                          entry.recurring.isSubscription ? ' · subscription' : ''
+                        }`}
+                        icon={entry.recurring.type === 'income' ? 'arrow-down-outline' : 'arrow-up-outline'}
+                        iconColor={entry.recurring.type === 'income' ? d.color.income : d.color.expense}
+                        value={
+                          <MoneyText
+                            amount={entry.recurring.type === 'income' ? entry.recurring.amount : -entry.recurring.amount}
+                            variant="money"
+                            tone={entry.recurring.type === 'income' ? 'positive' : 'neutral'}
+                            showSign
+                          />
+                        }
+                        chevron
+                        onPress={() => router.push('/recurring')}
                       />
-                    </View>
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <AppText variant="bodySmall" numberOfLines={1}>
-                        {entry.recurring.merchant}
-                      </AppText>
-                      <AppText variant="caption" tone={entry.overdue ? 'negative' : 'muted'}>
-                        {entry.overdue ? 'Due now · ' : ''}
-                        {formatDayMonth(entry.nextDate)}
-                        {entry.recurring.isSubscription ? ' · subscription' : ''}
-                      </AppText>
-                    </View>
-                    <MoneyText
-                      amount={entry.recurring.type === 'income' ? entry.recurring.amount : -entry.recurring.amount}
-                      variant="numericCaption"
-                      tone={entry.recurring.type === 'income' ? 'positive' : 'neutral'}
-                      showSign
-                    />
-                  </Pressable>
-                ))}
-              </View>
-            )}
-            <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-              Scheduled items are plans, not transactions — they only move money when posted.
-            </AppText>
-          </Card>
+                    ))}
+                  </ListGroup>
+                </View>
+              )}
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Scheduled items are plans, not transactions — they only move money when posted.
+              </AppText>
+            </View>
+          </Section>
         </View>
       )}
     </ScrollScreen>
   );
 }
-
-export const OutlookReportStyles = StyleSheet.create({ hidden: { display: 'none' } });

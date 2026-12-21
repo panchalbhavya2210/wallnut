@@ -1,17 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
 
 import { useTheme } from '@/theme/theme';
-import { Card, IconName, ListGroup, ListRow, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { Divider, IconName, KeyValueRow, ListGroup, ListRow, Row, ScrollScreen, ScreenHeader, SectionHeader } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { Button, Chip, IconButton, SettingSwitch } from '@/components/ui/controls';
-import { EmptyState, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
+import { Button, Chip, IconButton, SegmentedControl, SettingSwitch } from '@/components/ui/controls';
+import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
+import { MetricPanel, StatusLabel } from '@/components/ui/primitives';
 import { AmountField, DatePickerSheet, Field, FormSheet, PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useSettingsStore } from '@/stores/settings.store';
 import { toast } from '@/stores/ui.store';
 import {
@@ -23,6 +25,7 @@ import {
   getSubscriptionSummary,
   getUpcoming,
   listRecurring,
+  monthlyEquivalent,
   postNow,
   skipNext,
   updateRecurring,
@@ -32,17 +35,18 @@ import { dismissInboxItem, listInboxDismissals } from '@/services/dismissals.ser
 import { isInboxDismissed } from '@/utils/inbox';
 import { buildCategoryTree, listCategories } from '@/services/categories.service';
 import { ACCOUNT_TYPE_LABELS, listAccounts } from '@/services/accounts.service';
-import { formatDayMonth, monthKey, getPeriodRange, toISODate } from '@/utils/date';
+import { addDays, formatDayMonth, fromISODate, getPeriodRange, toISODate } from '@/utils/date';
 import { getRecurringCalendar } from '@/services/recurring.service';
 import type { RecurringFrequency, RecurringTransaction } from '@/db/schema';
-import { formatPercent } from '@/utils/money';
 
 /**
- * Recurring & subscriptions — upcoming payments, annualised subscription cost,
- * and a month-by-month calendar of what's coming.
+ * Recurring & subscriptions — overdue / due soon / later obligations,
+ * estimated annual cost, suggested schedules and the month's calendar.
  */
 export default function RecurringScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<RecurringTransaction | null>(null);
@@ -58,6 +62,7 @@ export default function RecurringScreen() {
   const [autoPost, setAutoPost] = useState(true);
   const [isSubscription, setIsSubscription] = useState(false);
   const [picker, setPicker] = useState<'none' | 'category' | 'account' | 'transfer' | 'date'>('none');
+  const [formError, setFormError] = useState<string | null>(null);
 
   const query = useQuery(async () => {
     const [items, upcoming, subscriptions, accounts, categories] = await Promise.all([
@@ -84,8 +89,8 @@ export default function RecurringScreen() {
       !isInboxDismissed(data?.dismissals ?? [], 'recurring_candidate', candidate.merchant.toLowerCase()),
   );
 
-  const dismissCandidate = (merchant: string) => {
-    void dismissInboxItem('recurring_candidate', merchant.toLowerCase());
+  const dismissCandidate = (merchantName: string) => {
+    void dismissInboxItem('recurring_candidate', merchantName.toLowerCase());
   };
 
   const createFromCandidate = async (candidate: RecurringCandidate) => {
@@ -104,6 +109,21 @@ export default function RecurringScreen() {
       }, 0);
   }, [data]);
 
+  const todayISO = toISODate(new Date());
+  const soonISO = toISODate(addDays(new Date(), 7));
+
+  const groups = useMemo(() => {
+    const overdue: RecurringTransaction[] = [];
+    const dueSoon: RecurringTransaction[] = [];
+    const later: RecurringTransaction[] = [];
+    for (const item of data?.items ?? []) {
+      if (!item.isPaused && item.nextDate <= todayISO) overdue.push(item);
+      else if (!item.isPaused && item.nextDate <= soonISO) dueSoon.push(item);
+      else later.push(item);
+    }
+    return { overdue, dueSoon, later };
+  }, [data?.items, todayISO, soonISO]);
+
   const openEditor = (item: RecurringTransaction | null) => {
     setEditing(item);
     setMerchant(item?.merchant ?? '');
@@ -117,10 +137,12 @@ export default function RecurringScreen() {
     setTransferAccountId(item?.transferAccountId ?? null);
     setAutoPost(item?.autoPost ?? true);
     setIsSubscription(item?.isSubscription ?? false);
+    setFormError(null);
     setEditorOpen(true);
   };
 
   const save = async () => {
+    setFormError(null);
     try {
       if (!merchant.trim()) throw new Error('Give it a name.');
       if (amount <= 0) throw new Error('Enter an amount.');
@@ -150,7 +172,7 @@ export default function RecurringScreen() {
       }
       setEditorOpen(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not save');
+      setFormError(error instanceof Error ? error.message : 'Could not save');
     }
   };
 
@@ -163,203 +185,193 @@ export default function RecurringScreen() {
     toast.show('Recurring payment deleted');
   };
 
+  const handlePost = async (item: RecurringTransaction) => {
+    const dateLabel = formatDayMonth(fromISODate(item.nextDate) ?? new Date(item.nextDate));
+    await postNow(item.id);
+    toast.success(`Posted ${dateLabel}`);
+  };
+
+  const handleSkip = async (item: RecurringTransaction) => {
+    const dateLabel = formatDayMonth(fromISODate(item.nextDate) ?? new Date(item.nextDate));
+    await skipNext(item.id);
+    toast.show(`Skipped ${dateLabel}`);
+  };
+
+  const renderGroup = (title: string, items: RecurringTransaction[]) => {
+    if (items.length === 0) return null;
+    return (
+      <ListGroup title={title}>
+        {items.map((item) => (
+          <ScheduleRow
+            key={item.id}
+            item={item}
+            onEdit={() => openEditor(item)}
+            onPost={() => void handlePost(item)}
+            onSkip={() => void handleSkip(item)}
+          />
+        ))}
+      </ListGroup>
+    );
+  };
+
+  const accountName = data?.accounts.find((account) => account.id === accountId)?.name;
+  const transferAccountName = data?.accounts.find((account) => account.id === transferAccountId)?.name;
+  const categoryName = data?.categories.find((category) => category.id === categoryId)?.name;
+
   return (
     <ScrollScreen>
       <ScreenHeader
         title="Recurring"
-        subtitle={
-          data
-            ? `${money.format(monthlyRecurring)}/month committed · ${money.format(data.subscriptions.annualTotal)}/year in subscriptions`
-            : 'Bills, salary, SIPs and subscriptions'
-        }
-        hint={{ id: 'recurring', message: 'Schedules post themselves on their date, or wait for your confirmation. Overdue items stay marked “due now” until you confirm or skip them.' }}
+        subtitle="Bills, salary, SIPs and subscriptions"
+        hint={{ id: 'recurring', message: 'Schedules post themselves on their date, or wait for your confirmation. Overdue items stay marked "Overdue" until you post or skip them.' }}
         right={<IconButton icon="add" onPress={() => openEditor(null)} accessibilityLabel="Add recurring" />}
       />
 
-      {query.loading && !data ? (
+      {query.error && !data ? (
+        <ErrorBlock message={query.error.message} onRetry={query.refresh} />
+      ) : query.loading && !data ? (
         <LoadingBlock label="Loading schedules…" />
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          <Card>
-            <AppText variant="label" tone="muted">
-              UPCOMING
-            </AppText>
-            {data && data.upcoming.length > 0 ? (
-              <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.md }}>
-                {data.upcoming.slice(0, 6).map((entry) => (
-                  <Row key={entry.recurring.id} justify="space-between">
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <AppText variant="bodySmall" numberOfLines={1}>
-                        {entry.recurring.merchant}
+        <View style={{ gap: layout.sectionGap }}>
+          {data && data.items.length > 0 ? (
+            <MetricPanel
+              variant="focal"
+              label="Committed each month"
+              value={<MoneyText amount={monthlyRecurring} variant="display" tone="neutral" showSign={false} style={{ color: d.color.onFocal }} />}
+              qualifier="Estimated from active expense schedules"
+              supporting={
+                <View style={{ gap: d.space.related }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related }}>
+                    <AppText variant="body" style={{ color: d.color.onFocal }}>
+                      Estimated per year
+                    </AppText>
+                    <Row gap="xs" align="baseline">
+                      <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                        ≈
                       </AppText>
-                      <AppText variant="caption" tone="muted">
-                        {formatDayMonth(entry.nextDate)} · {frequencyLabel(entry.recurring.frequency, entry.recurring.interval)}
-                        {entry.recurring.isSubscription ? ' · subscription' : ''}
-                        {entry.overdue ? ' · due now' : ''}
-                        {!entry.recurring.autoPost ? ' · confirm first' : ''}
+                      <MoneyText amount={monthlyRecurring * 12} variant="money" tone="neutral" showSign={false} style={{ color: d.color.onFocal }} />
+                      <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                        /year estimated
                       </AppText>
-                    </View>
-                    <MoneyText
-                      amount={entry.recurring.type === 'income' ? entry.recurring.amount : -entry.recurring.amount}
-                      variant="numericCaption"
-                      tone={entry.recurring.type === 'income' ? 'positive' : 'neutral'}
-                    />
-                  </Row>
-                ))}
-              </View>
-            ) : (
-              <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-                Nothing scheduled yet.
-              </AppText>
-            )}
-          </Card>
+                    </Row>
+                  </View>
+                </View>
+              }
+            />
+          ) : null}
+
+          {data && data.items.length === 0 ? (
+            <EmptyState
+              title="No recurring payments"
+              message="Add rent, subscriptions or salary so Wallnut can forecast and remind you."
+              actionLabel="Add recurring"
+              onAction={() => openEditor(null)}
+            />
+          ) : (
+            <View style={{ gap: layout.sectionGap }}>
+              {renderGroup('Overdue', groups.overdue)}
+              {renderGroup('Due soon', groups.dueSoon)}
+              {renderGroup('Later', groups.later)}
+            </View>
+          )}
 
           {visibleSuggestions.length > 0 ? (
-            <Card>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-                <Ionicons name="sparkles-outline" size={15} color={theme.colors.accent.base} />
-                <AppText variant="label" tone="muted">
-                  SUGGESTED
-                </AppText>
-              </View>
-              <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-                These look like monthly payments we've already seen. Create them so they post and remind automatically.
+            <View style={{ gap: d.space.related }}>
+              <SectionHeader title="Suggested schedules" />
+              <AppText variant="body" tone="secondary">
+                These look like monthly payments from your history. Create them so they post and remind automatically.
               </AppText>
-              <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.md }}>
+              <ListGroup>
                 {visibleSuggestions.map((candidate) => (
-                  <Row key={candidate.merchant} justify="space-between" gap="sm">
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <AppText variant="bodySmall" numberOfLines={1}>
+                  <View key={candidate.merchant} style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+                    <View style={{ gap: d.space.micro }}>
+                      <AppText variant="row" numberOfLines={1} style={{ color: d.color.ink }}>
                         {candidate.merchant}
                       </AppText>
-                      <AppText variant="caption" tone="muted">
-                        ≈ {money.format(candidate.amount)}/month · seen {candidate.count}×
-                      </AppText>
+                      <Row gap="xs" align="baseline" wrap>
+                        <AppText variant="meta" tone="muted">
+                          ≈
+                        </AppText>
+                        <MoneyText amount={candidate.amount} variant="meta" tone="muted" showSign={false} />
+                        <AppText variant="meta" tone="muted">
+                          /month estimated · seen {candidate.count} times
+                        </AppText>
+                      </Row>
                     </View>
-                    <Row gap="xs">
-                      <Button label="Create" size="sm" onPress={() => void createFromCandidate(candidate)} />
-                      <Button label="Dismiss" size="sm" variant="secondary" onPress={() => dismissCandidate(candidate.merchant)} />
+                    <Row gap="sm" wrap>
+                      <Button label="Create" variant="secondary" onPress={() => void createFromCandidate(candidate)} accessibilityLabel={`Create schedule for ${candidate.merchant}`} />
+                      <Button label="Dismiss" variant="ghost" onPress={() => dismissCandidate(candidate.merchant)} accessibilityLabel={`Dismiss suggestion for ${candidate.merchant}`} />
                     </Row>
-                  </Row>
+                  </View>
                 ))}
-              </View>
-            </Card>
+              </ListGroup>
+            </View>
           ) : null}
 
           {data && data.subscriptions.activeCount > 0 ? (
-            <Card>
-              <Row justify="space-between">
-                <View>
-                  <AppText variant="label" tone="muted">
-                    SUBSCRIPTIONS
-                  </AppText>
-                  <AppText variant="numericMedium" style={{ marginTop: 4 }}>
-                    {money.format(data.subscriptions.monthlyTotal)}
-                    <AppText variant="caption" tone="muted">
-                      /mo
-                    </AppText>
-                  </AppText>
-                </View>
-                <View style={{ alignItems: 'flex-end' }}>
-                  <AppText variant="caption" tone="muted">
-                    Annualised
-                  </AppText>
-                  <AppText variant="numericSmall">{money.format(data.subscriptions.annualTotal)}</AppText>
-                </View>
-              </Row>
-              <View style={{ marginTop: theme.spacing.md, gap: 8 }}>
-                {data.subscriptions.items.slice(0, 5).map((item) => (
-                  <Row key={item.recurring.id} justify="space-between">
-                    <AppText variant="caption" tone="secondary" numberOfLines={1} style={{ flex: 1, marginRight: 8 }}>
-                      {item.recurring.merchant}
-                    </AppText>
-                    <AppText variant="numericCaption" tone="muted">
-                      {money.format(item.monthlyAmount)}/mo · {money.format(item.annualAmount)}/yr
-                    </AppText>
-                  </Row>
-                ))}
-              </View>
-            </Card>
-          ) : null}
-
-          {data && data.calendar.length > 0 ? (
-            <Card>
-              <AppText variant="label" tone="muted">
-                THIS MONTH
-              </AppText>
-              <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.sm }}>
-                {data.calendar.map((entry, index) => (
-                  <Row key={`${entry.recurring.id}-${entry.date}-${index}`} gap="md">
-                    <AppText variant="numericCaption" tone="muted" style={{ width: 34 }}>
-                      {new Date(entry.date).getDate().toString().padStart(2, '0')}
-                    </AppText>
-                    <AppText variant="bodySmall" style={{ flex: 1 }} numberOfLines={1}>
-                      {entry.recurring.merchant}
-                    </AppText>
-                    <MoneyText amount={entry.amount} variant="numericCaption" tone="neutral" />
-                  </Row>
-                ))}
-              </View>
-            </Card>
-          ) : null}
-
-          <ListGroup title="All schedules">
-            {(data?.items ?? []).map((item) => (
-              <ListRow
-                key={item.id}
-                title={item.merchant}
-                subtitle={`${frequencyLabel(item.frequency, item.interval)} · next ${formatDayMonth(new Date(item.nextDate))}${
-                  item.isPaused ? ' · paused' : ''
-                }${item.isSubscription ? ' · subscription' : ''}`}
-                icon={item.isSubscription ? 'repeat-outline' : item.type === 'income' ? 'arrow-down-circle-outline' : 'calendar-outline'}
-                iconColor={item.type === 'income' ? theme.colors.positive : theme.colors.accent.base}
+            <ListGroup title="Subscriptions">
+              <KeyValueRow
+                label="Monthly total"
                 value={
-                  <MoneyText
-                    amount={item.type === 'income' ? item.amount : -item.amount}
-                    variant="numericCaption"
-                    tone={item.type === 'income' ? 'positive' : 'neutral'}
-                  />
-                }
-                onPress={() => openEditor(item)}
-                right={
-                  <Row gap="xs">
-                    <IconButton
-                      icon="checkmark-circle-outline"
-                      size={30}
-                      onPress={async () => {
-                        await postNow(item.id);
-                        toast.success('Posted now');
-                      }}
-                      accessibilityLabel="Post now"
-                    />
-                    <IconButton
-                      icon="play-skip-forward-outline"
-                      size={30}
-                      onPress={async () => {
-                        await skipNext(item.id);
-                        toast.show('Skipped this occurrence');
-                      }}
-                      accessibilityLabel="Skip"
-                    />
+                  <Row gap="xs" align="baseline">
+                    <MoneyText amount={data.subscriptions.monthlyTotal} variant="money" tone="neutral" showSign={false} />
+                    <AppText variant="meta" tone="muted">
+                      /month
+                    </AppText>
                   </Row>
                 }
               />
-            ))}
-            {(data?.items.length ?? 0) === 0 ? (
-              <View style={{ padding: theme.spacing.lg }}>
-                <EmptyState
-                  compact
-                  icon="repeat-outline"
-                  title="No recurring payments"
-                  message="Add rent, subscriptions or salary so Wallnut can forecast and remind you."
-                  actionLabel="Add recurring"
-                  onAction={() => openEditor(null)}
+              <KeyValueRow
+                label="Estimated annual cost"
+                value={
+                  <Row gap="xs" align="baseline">
+                    <AppText variant="meta" tone="muted">
+                      ≈
+                    </AppText>
+                    <MoneyText amount={data.subscriptions.annualTotal} variant="money" tone="neutral" showSign={false} />
+                    <AppText variant="meta" tone="muted">
+                      /year estimated
+                    </AppText>
+                  </Row>
+                }
+              />
+              {data.subscriptions.items.slice(0, 5).map((item) => (
+                <ListRow
+                  key={item.recurring.id}
+                  title={item.recurring.merchant}
+                  subtitle={`≈ ${money.format(item.annualAmount)}/year estimated`}
+                  value={
+                    <Row gap="xs" align="baseline">
+                      <MoneyText amount={item.monthlyAmount} variant="money" tone="neutral" showSign={false} />
+                      <AppText variant="meta" tone="muted">
+                        /month
+                      </AppText>
+                    </Row>
+                  }
                 />
-              </View>
-            ) : null}
-          </ListGroup>
+              ))}
+            </ListGroup>
+          ) : null}
 
-          <InfoBanner message="Recurring items post automatically on their date (or wait for your confirmation if you turn auto-post off). Posting is idempotent — reopening the app never double-posts." />
+          {data && data.calendar.length > 0 ? (
+            <ListGroup title="This month">
+              {data.calendar.map((entry, index) => (
+                <View
+                  key={`${entry.recurring.id}-${entry.date}-${index}`}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.item, minHeight: d.size.ledgerRowOneLine, paddingVertical: d.space.item }}>
+                  <AppText variant="meta" tone="muted" style={{ width: 52 }}>
+                    {formatDayMonth(fromISODate(entry.date) ?? new Date(entry.date))}
+                  </AppText>
+                  <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+                    {entry.recurring.merchant}
+                  </AppText>
+                  <MoneyText amount={entry.amount} variant="money" tone={entry.amount > 0 ? 'positive' : 'neutral'} showSign />
+                </View>
+              ))}
+            </ListGroup>
+          ) : null}
+
+          <InfoBanner message="Recurring items post automatically on their date, or wait for your confirmation when auto-post is off. Posting is idempotent, so reopening the app never double-posts." />
         </View>
       )}
 
@@ -371,46 +383,56 @@ export default function RecurringScreen() {
         onSubmit={save}
         destructive={Boolean(editing)}
         onDelete={editing ? remove : undefined}>
+        {formError ? (
+          <AppText variant="body" style={{ color: d.color.expense }} accessibilityRole="alert" accessibilityLiveRegion="polite">
+            {formError}
+          </AppText>
+        ) : null}
         <AmountField label="Amount" valueMinor={amount} onChangeMinor={setAmount} currencySymbol={money.currency === 'INR' ? '₹' : money.currency} />
-        <Row gap="sm">
-          <Chip label="Expense" selected={type === 'expense'} onPress={() => setType('expense')} />
-          <Chip label="Income" selected={type === 'income'} onPress={() => setType('income')} />
-          <Chip label="Transfer" selected={type === 'transfer'} onPress={() => setType('transfer')} />
-        </Row>
-        <Row gap="sm" wrap>
-          <Chip label="Monthly" selected={frequency === 'monthly'} onPress={() => setFrequency('monthly')} />
-          <Chip label="Weekly" selected={frequency === 'weekly'} onPress={() => setFrequency('weekly')} />
-          <Chip label="Yearly" selected={frequency === 'yearly'} onPress={() => setFrequency('yearly')} />
-          <Chip label="Daily" selected={frequency === 'daily'} onPress={() => setFrequency('daily')} />
-          <Chip label="Custom days" selected={frequency === 'custom'} onPress={() => setFrequency('custom')} />
-        </Row>
+        <View style={{ gap: d.space.tight }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Type
+          </AppText>
+          <SegmentedControl
+            options={[
+              { value: 'expense', label: 'Expense' },
+              { value: 'income', label: 'Income' },
+              { value: 'transfer', label: 'Transfer' },
+            ]}
+            value={type}
+            onChange={setType}
+          />
+        </View>
+        <Field label="Name" value={merchant} onChangeText={setMerchant} placeholder="e.g. Netflix" />
+        <View style={{ gap: d.space.tight }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Cadence
+          </AppText>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+            {(['monthly', 'weekly', 'yearly', 'daily', 'custom'] as RecurringFrequency[]).map((entry) => (
+              <Chip
+                key={entry}
+                label={entry === 'custom' ? 'Custom days' : entry.charAt(0).toUpperCase() + entry.slice(1)}
+                selected={frequency === entry}
+                onPress={() => setFrequency(entry)}
+              />
+            ))}
+          </View>
+        </View>
         {frequency === 'custom' ? (
           <Field label="Every N days" value={String(interval)} onChangeText={(value) => setIntervalValue(Number(value) || 1)} keyboardType="numeric" />
         ) : null}
-        <Row gap="sm" wrap>
-          <Chip label={editing ? 'Name: tap to edit' : 'Name'} selected={false} onPress={() => undefined} />
-        </Row>
-        <Field label="Name" value={merchant} onChangeText={setMerchant} placeholder="e.g. Netflix" />
-        <Row gap="sm" wrap>
-          <Chip label={data?.accounts.find((account) => account.id === accountId)?.name ?? 'Choose account'} selected={Boolean(accountId)} onPress={() => setPicker('account')} />
-          {type === 'transfer' ? (
-            <Chip
-              label={data?.accounts.find((account) => account.id === transferAccountId)?.name ?? 'To account'}
-              selected={Boolean(transferAccountId)}
-              onPress={() => setPicker('transfer')}
-            />
-          ) : (
-            <Chip
-              label={data?.categories.find((category) => category.id === categoryId)?.name ?? 'Category'}
-              selected={Boolean(categoryId)}
-              onPress={() => setPicker('category')}
-            />
-          )}
-          <Chip label={`Next ${toISODate(nextDate)}`} onPress={() => setPicker('date')} />
-        </Row>
-        <View style={{ borderRadius: theme.radius.md, backgroundColor: theme.colors.inputBackground, overflow: 'hidden' }}>
-          <SettingSwitch title="Post automatically" subtitle="Otherwise it waits for confirmation" value={autoPost} onValueChange={setAutoPost} />
-          <SettingSwitch title="This is a subscription" subtitle="Tracks its annualised cost" value={isSubscription} onValueChange={setIsSubscription} />
+        <PickerField label="Next date" value={formatDayMonth(nextDate)} onPress={() => setPicker('date')} />
+        <PickerField label="Account" value={accountName ?? 'Choose account'} muted={!accountName} onPress={() => setPicker('account')} />
+        {type === 'transfer' ? (
+          <PickerField label="Destination account" value={transferAccountName ?? 'Choose account'} muted={!transferAccountName} onPress={() => setPicker('transfer')} />
+        ) : (
+          <PickerField label="Category" value={categoryName ?? 'Choose category'} muted={!categoryName} onPress={() => setPicker('category')} />
+        )}
+        <View>
+          <SettingSwitch title="Post automatically" subtitle="Otherwise it waits for your confirmation" value={autoPost} onValueChange={setAutoPost} />
+          <Divider />
+          <SettingSwitch title="This is a subscription" subtitle="Tracks its yearly cost estimate" value={isSubscription} onValueChange={setIsSubscription} />
         </View>
       </FormSheet>
 
@@ -424,6 +446,7 @@ export default function RecurringScreen() {
           subtitle: ACCOUNT_TYPE_LABELS[account.type],
           icon: 'wallet-outline' as IconName,
         }))}
+        selectedId={accountId}
         onSelect={(item) => {
           setAccountId(item.id);
           setPicker('none');
@@ -436,6 +459,7 @@ export default function RecurringScreen() {
         items={(data?.accounts ?? [])
           .filter((account) => account.id !== accountId)
           .map((account) => ({ id: account.id, label: account.name, icon: 'wallet-outline' as IconName }))}
+        selectedId={transferAccountId}
         onSelect={(item) => {
           setTransferAccountId(item.id);
           setPicker('none');
@@ -455,6 +479,7 @@ export default function RecurringScreen() {
             section: parent.name,
           })),
         ])}
+        selectedId={categoryId}
         onSelect={(item) => {
           setCategoryId(item.id);
           setPicker('none');
@@ -468,5 +493,172 @@ export default function RecurringScreen() {
         title="Next occurrence"
       />
     </ScrollScreen>
+  );
+}
+
+/* --------------------------------- Row -------------------------------------- */
+
+function cadenceWords(frequency: RecurringFrequency, interval: number): string {
+  const label = frequencyLabel(frequency, interval);
+  return label.charAt(0).toLowerCase() + label.slice(1);
+}
+
+function ScheduleRow({
+  item,
+  onEdit,
+  onPost,
+  onSkip,
+}: {
+  item: RecurringTransaction;
+  onEdit: () => void;
+  onPost: () => void;
+  onSkip: () => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  const money = useMoney();
+  const nextDate = fromISODate(item.nextDate) ?? new Date(item.nextDate);
+  const dateLabel = formatDayMonth(nextDate);
+  const todayISO = toISODate(new Date());
+  const overdue = !item.isPaused && item.nextDate <= todayISO;
+  const signedAmount = item.type === 'income' ? item.amount : -item.amount;
+  const cadence = cadenceWords(item.frequency, item.interval);
+  const tint = item.type === 'income' ? d.color.income : d.color.primary;
+  const icon: IconName = item.isSubscription ? 'repeat-outline' : item.type === 'income' ? 'arrow-down-circle-outline' : 'calendar-outline';
+  const flags = [
+    item.isPaused ? 'paused' : null,
+    item.isSubscription ? 'subscription' : null,
+    !item.autoPost ? 'confirm first' : null,
+    item.type === 'transfer' ? 'transfer' : null,
+  ].filter(Boolean);
+  const amountLabel = money.hidden ? 'Amount hidden' : money.format(signedAmount);
+  const accessibilityLabel = `${item.merchant}, ${amountLabel}, next ${dateLabel}, ${cadence}${overdue ? ', overdue' : ''}${
+    flags.length ? `, ${flags.join(', ')}` : ''
+  }`;
+
+  return (
+    <View>
+      <Pressable
+        onPress={onEdit}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint="Opens this schedule for editing"
+        style={({ pressed }) => ({ backgroundColor: pressed ? d.color.pressed : 'transparent' })}>
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'flex-start',
+            gap: d.size.ledgerRowGap,
+            paddingVertical: d.space.item,
+            minHeight: d.size.ledgerRowTwoLine,
+          }}>
+          <View
+            style={{
+              width: d.size.ledgerIcon,
+              height: d.size.ledgerIcon,
+              borderRadius: d.shape.categoryTile,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: hexToRgba(tint, theme.mode === 'dark' ? 0.22 : 0.12),
+            }}>
+            <Ionicons name={icon} size={d.size.iconRow} color={tint} accessible={false} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+            <AppText variant="row" numberOfLines={2} style={{ color: d.color.ink }}>
+              {item.merchant}
+            </AppText>
+            <AppText variant="meta" tone="muted">
+              Next {dateLabel} · {cadence}
+            </AppText>
+            {item.frequency === 'custom' ? (
+              <Row gap="xs" align="baseline" wrap>
+                <AppText variant="meta" tone="muted">
+                  ≈
+                </AppText>
+                <MoneyText
+                  amount={monthlyEquivalent(item.amount, item.frequency, item.interval)}
+                  variant="meta"
+                  tone="muted"
+                  showSign={false}
+                />
+                <AppText variant="meta" tone="muted">
+                  /month estimated
+                </AppText>
+              </Row>
+            ) : null}
+            {flags.length > 0 ? (
+              <AppText variant="meta" tone="muted">
+                {flags.join(' · ')}
+              </AppText>
+            ) : null}
+          </View>
+          <View style={{ alignItems: 'flex-end', gap: d.space.tight }}>
+            <MoneyText amount={signedAmount} variant="money" tone={item.type === 'income' ? 'positive' : 'neutral'} showSign />
+            {overdue ? <StatusLabel label="Overdue" tone="warning" /> : null}
+          </View>
+        </View>
+      </Pressable>
+      <View style={{ flexDirection: 'row', gap: d.space.related, paddingBottom: d.space.item }}>
+        <Button
+          label="Post"
+          variant="secondary"
+          onPress={onPost}
+          accessibilityLabel={`Post ${item.merchant} for ${dateLabel}`}
+          style={{ flex: 1 }}
+        />
+        <Button
+          label={`Skip ${dateLabel}`}
+          variant="ghost"
+          onPress={onSkip}
+          accessibilityLabel={`Skip ${item.merchant} on ${dateLabel}`}
+          style={{ flex: 1 }}
+        />
+      </View>
+    </View>
+  );
+}
+
+/* ------------------------------ Picker field -------------------------------- */
+
+function PickerField({
+  label,
+  value,
+  muted,
+  onPress,
+}: {
+  label: string;
+  value: string;
+  muted?: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View style={{ gap: d.space.tight }}>
+      <AppText variant="action" style={{ color: d.color.ink }}>
+        {label}
+      </AppText>
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${value}. Change`}
+        style={({ pressed }) => ({
+          minHeight: d.size.field,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: d.space.related,
+          paddingHorizontal: d.size.fieldHorizontalInset,
+          borderRadius: d.shape.input,
+          borderWidth: 1,
+          borderColor: d.color.outline,
+          backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+        })}>
+        <AppText variant="body" numberOfLines={1} style={{ flex: 1, color: muted ? d.color.mutedInk : d.color.ink }}>
+          {value}
+        </AppText>
+        <Ionicons name="chevron-down" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+      </Pressable>
+    </View>
   );
 }

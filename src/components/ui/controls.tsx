@@ -1,15 +1,14 @@
 import React from 'react';
-import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Easing, Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Button as PaperButton, Switch as PaperSwitch } from 'react-native-paper';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { Switch as PaperSwitch } from 'react-native-paper';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { useTheme } from '@/theme/theme';
 import { AppText } from './text';
-import { PressableBounce } from './bounce';
 import type { IconName } from './layout';
 
-/* --------------------------------- Button --------------------------------- */
+/* ------------------------------- Action button ------------------------------ */
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'success';
 export type ButtonSize = 'sm' | 'md' | 'lg';
@@ -28,6 +27,12 @@ export interface ButtonProps {
   accessibilityLabel?: string;
 }
 
+/**
+ * Action button (§07): one filled commit button per active task (52 dp min,
+ * 20 dp horizontal padding, explicit verb), tonal/outlined secondary actions
+ * (48 dp min, 16 dp padding). Shape uses the contract input radius 12/8 —
+ * never a pill. Paper supplies the Material state layer/ripple.
+ */
 export function Button({
   label,
   onPress,
@@ -41,66 +46,67 @@ export function Button({
   accessibilityLabel,
 }: ButtonProps) {
   const theme = useTheme();
-  const { background, foreground } = buttonColors(variant, theme);
-
-  // M3 Expressive button heights: small 40, medium 56 is the spec default, but
-  // app forms are denser; our md stays 40 and lg 48 while keeping the M3 shape,
-  // label and color roles. Paper supplies the Material state layer + ripple;
-  // the geometry stays ours so existing screens do not reflow.
-  const heights: Record<ButtonSize, number> = { sm: 32, md: 40, lg: 48 };
-  const padding: Record<ButtonSize, number> = { sm: theme.spacing.md, md: theme.spacing.xl, lg: theme.spacing.xxl };
+  const d = theme.design;
+  const { background, foreground, border } = buttonColors(variant, theme);
+  const filled = variant === 'primary' || variant === 'danger' || variant === 'success';
+  const height = filled ? d.size.buttonPrimary : d.size.buttonSecondary;
+  const horizontal = filled ? d.size.buttonPaddingPrimary : d.size.buttonPaddingSecondary;
+  void size;
 
   return (
-    <PaperButton
-      mode={variant === 'ghost' ? 'text' : 'contained'}
+    <Pressable
       onPress={onPress}
       disabled={disabled || loading}
-      loading={loading}
-      accessibilityLabel={accessibilityLabel ?? label}
       accessibilityRole="button"
-      icon={
-        icon
-          ? ({ size }) => <Ionicons name={icon} size={size === 18 ? 16 : 20} color={foreground} />
-          : undefined
-      }
-      buttonColor={variant === 'ghost' ? undefined : background}
-      textColor={foreground}
-      compact={size === 'sm'}
-      style={[
-        { borderRadius: theme.m3.shape.full },
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ disabled: Boolean(disabled || loading), busy: Boolean(loading) }}
+      android_ripple={{ color: d.color.ripple }}
+      style={({ pressed }) => [
+        {
+          minHeight: height,
+          height,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: d.space.related,
+          paddingHorizontal: horizontal,
+          borderRadius: d.shape.input,
+          backgroundColor: background,
+          borderWidth: border ? 1 : 0,
+          borderColor: border || undefined,
+          opacity: disabled ? 0.38 : loading ? 0.75 : pressed ? 0.82 : 1,
+        },
         fullWidth ? { alignSelf: 'stretch' } : null,
         style,
-      ]}
-      contentStyle={{
-        height: heights[size],
-        paddingHorizontal: padding[size],
-      }}
-      labelStyle={{
-        fontFamily: theme.typography.labelLarge.fontFamily,
-        fontSize: theme.typography.labelLarge.fontSize,
-        lineHeight: theme.typography.labelLarge.lineHeight,
-        letterSpacing: theme.typography.labelLarge.letterSpacing,
-        marginVertical: 0,
-        marginHorizontal: 0,
-      }}>
-      {label}
-    </PaperButton>
+      ]}>
+      {loading ? (
+        <ActivityIndicator size="small" color={foreground} />
+      ) : icon ? (
+        <Ionicons name={icon} size={18} color={foreground} />
+      ) : null}
+      <AppText variant="action" numberOfLines={1} style={{ color: foreground }}>
+        {label}
+      </AppText>
+    </Pressable>
   );
 }
 
+/** Contract role alias for Button. */
+export const ActionButton = Button;
+export type ActionButtonProps = ButtonProps;
+
 function buttonColors(variant: ButtonVariant, theme: ReturnType<typeof useTheme>) {
-  const c = theme.m3.color;
+  const c = theme.design.color;
   switch (variant) {
     case 'secondary':
-      // M3 tonal button.
-      return { background: c.secondaryContainer, foreground: c.onSecondaryContainer, border: '' };
+      // Tonal secondary action on the neutral surface.
+      return { background: c.mutedSurface, foreground: c.ink, border: '' };
     case 'ghost':
       return { background: 'transparent', foreground: c.primary, border: '' };
     case 'danger':
-      // M3 filled error button — white label on the error fill.
-      return { background: c.error, foreground: c.onError, border: '' };
+      return { background: c.expense, foreground: c.onExpense, border: '' };
     case 'success':
-      return { background: c.positive, foreground: c.onPositive, border: '' };
+      return { background: c.income, foreground: c.onIncome, border: '' };
     case 'primary':
     default:
       return { background: c.primary, foreground: c.onPrimary, border: '' };
@@ -112,7 +118,7 @@ function buttonColors(variant: ButtonVariant, theme: ReturnType<typeof useTheme>
 export function IconButton({
   icon,
   onPress,
-  size = 40,
+  size,
   color,
   background,
   accessibilityLabel,
@@ -127,29 +133,41 @@ export function IconButton({
   disabled?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
+  const dimension = Math.max(size ?? d.size.touchTarget, d.size.touchTarget);
   return (
-    <PressableBounce
+    <Pressable
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      scaleTo={0.94}
-      style={{
-        width: size,
-        height: size,
-        borderRadius: theme.m3.shape.full,
+      accessibilityLabel={accessibilityLabel ?? icon.replace(/-outline$/, '').replace(/-/g, ' ')}
+      accessibilityState={{ disabled: Boolean(disabled) }}
+      style={({ pressed }) => ({
+        width: dimension,
+        height: dimension,
+        borderRadius: d.shape.dialog,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: background ?? 'transparent',
+        backgroundColor: pressed ? d.color.pressed : (background ?? 'transparent'),
         opacity: disabled ? 0.38 : 1,
-      }}>
-      <Ionicons name={icon} size={Math.round(size * 0.5)} color={color ?? theme.m3.color.onSurfaceVariant} />
-    </PressableBounce>
+      })}>
+      <Ionicons
+        name={icon}
+        size={dimension >= 48 ? d.size.iconToolbar : d.size.iconRow}
+        color={color ?? d.color.mutedInk}
+        accessible={false}
+      />
+    </Pressable>
   );
 }
 
-/* ---------------------------------- Chip ---------------------------------- */
+/* ---------------------------------- Chip ----------------------------------- */
 
+/**
+ * Filter chip (§07): 32 dp visual height inside a 48 dp interaction slot,
+ * 8 dp gap between chips (owned by parent), selected state adds a check icon
+ * and the primary/focal cue — never uses an account colour behind text.
+ */
 export function Chip({
   label,
   selected,
@@ -168,41 +186,45 @@ export function Chip({
   accessibilityLabel?: string;
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
-  const custom = Boolean(color);
-  const selectedBackground = custom ? `${color}2E` : c.secondaryContainer;
-  const selectedForeground = custom ? c.onSurface : c.onSecondaryContainer;
-  const unselectedForeground = c.onSurfaceVariant;
+  const d = theme.design;
+  const visualHeight = size === 'sm' ? 28 : d.size.chipVisualHeight;
+  const foreground = selected ? d.color.onFocal : d.color.ink;
 
   return (
-    <PressableBounce
+    <Pressable
       onPress={onPress}
-      scaleTo={0.97}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ selected: Boolean(selected) }}
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 6,
-        paddingHorizontal: size === 'sm' ? theme.spacing.md : theme.spacing.lg - 2,
-        height: size === 'sm' ? 28 : 32,
-        borderRadius: theme.m3.shape.small,
-        backgroundColor: selected ? selectedBackground : 'transparent',
-        borderWidth: 1,
-        borderColor: selected ? (custom ? color : c.secondaryContainer) : c.outline,
-      }}>
-      {selected ? (
-        <Ionicons name="checkmark" size={14} color={selectedForeground} />
-      ) : icon ? (
-        <Ionicons name={icon} size={14} color={unselectedForeground} />
-      ) : null}
-      <AppText
-        variant="labelLarge"
-        style={{ color: selected ? selectedForeground : unselectedForeground }}>
-        {label}
-      </AppText>
-    </PressableBounce>
+      style={({ pressed }) => ({
+        minHeight: d.size.chipSlotHeight,
+        justifyContent: 'center',
+        alignSelf: 'flex-start',
+        opacity: pressed ? 0.78 : 1,
+      })}>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: d.space.related,
+          paddingHorizontal: d.space.item,
+          height: visualHeight,
+          borderRadius: color ? d.shape.chip : d.shape.chip,
+          backgroundColor: selected ? d.color.focal : 'transparent',
+          borderWidth: 1,
+          borderColor: selected ? d.color.primary : d.color.outline,
+        }}>
+        {color ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} /> : null}
+        {selected ? (
+          <Ionicons name="checkmark" size={d.size.iconInline} color={foreground} accessible={false} />
+        ) : icon ? (
+          <Ionicons name={icon} size={d.size.iconInline} color={d.color.mutedInk} accessible={false} />
+        ) : null}
+        <AppText variant="action" style={{ color: foreground }}>
+          {label}
+        </AppText>
+      </View>
+    </Pressable>
   );
 }
 
@@ -213,6 +235,11 @@ export interface SegmentOption<T extends string> {
   label: string;
 }
 
+/**
+ * Segmented control (§07): 48 dp minimum, equal cells, visible selected state.
+ * Use for 2–3 short options. Selection indicator transitions in 120 ms
+ * (instant under reduced motion).
+ */
 export function SegmentedControl<T extends string>({
   options,
   value,
@@ -226,17 +253,19 @@ export function SegmentedControl<T extends string>({
   style?: StyleProp<ViewStyle>;
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
   const index = options.findIndex((option) => option.value === value);
   const selected = index >= 0;
   const width = useSharedValue(0);
   const animatedIndex = useSharedValue(Math.max(0, index));
+  const duration = theme.motion.reduceMotion ? d.motion.reduced : d.motion.state;
 
   React.useEffect(() => {
-    animatedIndex.value = theme.motion.reduceMotion
-      ? Math.max(0, index)
-      : withSpring(Math.max(0, index), theme.motion.spring.effects);
-  }, [index, animatedIndex, theme.motion.reduceMotion, theme.motion.spring.effects]);
+    animatedIndex.value = withTiming(Math.max(0, index), {
+      duration,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [index, animatedIndex, duration]);
 
   const indicatorStyle = useAnimatedStyle(() => {
     const segment = width.value / Math.max(1, options.length);
@@ -252,17 +281,18 @@ export function SegmentedControl<T extends string>({
       style={[
         {
           flexDirection: 'row',
-          backgroundColor: c.surface,
-          borderRadius: theme.m3.shape.full,
-          padding: 4,
+          backgroundColor: d.color.mutedSurface,
+          borderRadius: d.shape.chip,
+          padding: 2,
           borderWidth: 1,
-          borderColor: c.outline,
+          borderColor: d.color.outline,
           overflow: 'hidden',
+          minHeight: d.size.segmentHeight + 4,
         },
         style,
       ]}>
       <View
-        style={{ flex: 1, flexDirection: 'row', height: 36 }}
+        style={{ flex: 1, flexDirection: 'row', height: d.size.segmentHeight }}
         onLayout={(event) => {
           width.value = event.nativeEvent.layout.width;
         }}>
@@ -274,30 +304,26 @@ export function SegmentedControl<T extends string>({
               top: 0,
               bottom: 0,
               left: 0,
-              borderRadius: theme.m3.shape.full,
-              backgroundColor: c.secondaryContainer,
+              borderRadius: d.shape.chip,
+              backgroundColor: d.color.surface,
             },
             indicatorStyle,
           ]}
         />
         {options.map((option) => {
-          const selected = option.value === value;
+          const active = option.value === value;
           return (
             <Pressable
               key={option.value}
               onPress={() => onChange(option.value)}
               accessibilityRole="button"
               accessibilityLabel={option.label}
-              accessibilityState={{ selected }}
+              accessibilityState={{ selected: active }}
               style={[
-                { flex: 1, height: 36, alignItems: 'center', justifyContent: 'center' },
-                // The browser's default focus ring spills outside the pill on
-                // web; the selected container already communicates focus.
+                { flex: 1, height: d.size.segmentHeight, alignItems: 'center', justifyContent: 'center' },
                 Platform.OS === 'web' ? ({ outlineWidth: 0, outlineColor: 'transparent' } as ViewStyle) : null,
               ]}>
-              <AppText
-                variant="labelLarge"
-                style={{ color: selected ? c.onSecondaryContainer : c.onSurfaceVariant }}>
+              <AppText variant="action" style={{ color: active ? d.color.ink : d.color.mutedInk }}>
                 {option.label}
               </AppText>
             </Pressable>
@@ -313,7 +339,7 @@ export function SegmentedControl<T extends string>({
 export function ProgressBar({
   progress,
   color,
-  height = 8,
+  height,
   trackColor,
   style,
 }: {
@@ -325,31 +351,38 @@ export function ProgressBar({
   style?: StyleProp<ViewStyle>;
 }) {
   const theme = useTheme();
+  const d = theme.design;
+  const barHeight = height ?? d.size.progressTrack;
   const target = Math.min(100, Math.max(0, progress));
   const value = useSharedValue(0);
+  const duration = theme.motion.reduceMotion ? d.motion.reduced : d.motion.disclosure;
 
   React.useEffect(() => {
-    value.value = theme.motion.reduceMotion
-      ? target
-      : withSpring(target, theme.motion.spring.effects);
-  }, [target, theme.motion.reduceMotion, theme.motion.spring.effects, value]);
+    value.value = withTiming(target, { duration, easing: Easing.out(Easing.cubic) });
+  }, [target, duration, value]);
 
   const fillStyle = useAnimatedStyle(() => ({ width: `${value.value}%` }));
 
   return (
     <View
+      accessibilityRole="progressbar"
+      accessibilityValue={{ min: 0, max: 100, now: Math.round(target) }}
       style={[
         {
-          height,
-          borderRadius: height / 2,
-          backgroundColor: trackColor ?? theme.m3.color.surfaceContainerHighest,
+          height: barHeight,
+          borderRadius: Math.min(d.shape.track, barHeight / 2),
+          backgroundColor: trackColor ?? d.color.mutedSurface,
           overflow: 'hidden',
         },
         style,
       ]}>
       <Animated.View
         style={[
-          { height: '100%', borderRadius: height / 2, backgroundColor: color ?? theme.m3.color.primary },
+          {
+            height: '100%',
+            borderRadius: Math.min(d.shape.track, barHeight / 2),
+            backgroundColor: color ?? d.color.primary,
+          },
           fillStyle,
         ]}
       />
@@ -357,39 +390,52 @@ export function ProgressBar({
   );
 }
 
-/* ------------------------------- M3 switch -------------------------------- */
+/* --------------------------------- Switch ---------------------------------- */
 
 /**
- * Material 3 switch. React Native's `Switch` ignores the M3 track/thumb roles on
- * web (it fell back to the browser's teal/pink default), so the app renders its
- * own: 52×32 track, 16dp off thumb / 24dp on thumb, spring-driven thumb.
+ * Switch visual + 48 dp touch target. `SettingSwitch` owns the row press; this
+ * standalone form is for isolated toggles (still toggles exactly once).
  */
 export function M3Switch({
   value,
   onValueChange,
   disabled,
+  accessibilityLabel,
 }: {
   value: boolean;
   onValueChange: (value: boolean) => void;
   disabled?: boolean;
+  accessibilityLabel?: string;
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
-
-  // Paper's switch carries the Material track/thumb roles and works on
-  // react-native-web, unlike RN's raw Switch (which fell back to browser teal).
+  const d = theme.design;
   return (
-    <PaperSwitch
-      value={value}
-      onValueChange={onValueChange}
+    <Pressable
+      onPress={() => {
+        if (!disabled) onValueChange(!value);
+      }}
       disabled={disabled}
-      color={c.primary}
-      accessibilityLabel={value ? 'On' : 'Off'}
+      accessibilityRole="switch"
+      accessibilityLabel={accessibilityLabel ?? (value ? 'On' : 'Off')}
       accessibilityState={{ checked: value, disabled: Boolean(disabled) }}
-    />
+      style={{
+        width: 56,
+        height: d.size.touchTarget,
+        alignItems: 'center',
+        justifyContent: 'center',
+        opacity: disabled ? 0.38 : 1,
+      }}>
+      <View pointerEvents="none">
+        <PaperSwitch value={value} onValueChange={() => undefined} disabled={disabled} color={d.color.primary} />
+      </View>
+    </Pressable>
   );
 }
 
+/**
+ * Immediate independent setting (§07): the whole row is one switch target and
+ * toggles exactly once on row press; no chevron.
+ */
 export function SettingSwitch({
   title,
   subtitle,
@@ -404,44 +450,55 @@ export function SettingSwitch({
   icon?: IconName;
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
   return (
-    <View
-      style={{
+    <Pressable
+      onPress={() => onValueChange(!value)}
+      accessibilityRole="switch"
+      accessibilityLabel={subtitle ? `${title}, ${subtitle}` : title}
+      accessibilityState={{ checked: value }}
+      style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        paddingHorizontal: theme.spacing.lg,
-        paddingVertical: theme.spacing.md,
-        minHeight: 64,
-      }}>
+        gap: d.space.item,
+        minHeight: 56,
+        paddingVertical: d.space.item,
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
+        opacity: 1,
+      })}>
       {icon ? (
         <View
           style={{
-            width: 40,
-            height: 40,
-            borderRadius: theme.m3.shape.full,
-            backgroundColor: c.secondaryContainer,
+            width: d.size.ledgerIcon,
+            height: d.size.ledgerIcon,
+            borderRadius: d.shape.categoryTile,
+            backgroundColor: d.color.focal,
             alignItems: 'center',
             justifyContent: 'center',
           }}>
-          <Ionicons name={icon} size={20} color={c.onSecondaryContainer} />
+          <Ionicons name={icon} size={d.size.iconRow} color={d.color.onFocal} accessible={false} />
         </View>
       ) : null}
-      <View style={{ flex: 1, gap: 2 }}>
-        <AppText variant="bodyLarge">{title}</AppText>
+      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+        <AppText variant="row" style={{ color: d.color.ink }}>
+          {title}
+        </AppText>
         {subtitle ? (
-          <AppText variant="bodyMedium" tone="muted">
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             {subtitle}
           </AppText>
         ) : null}
       </View>
-      <M3Switch value={value} onValueChange={onValueChange} />
-    </View>
+      <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <M3Switch value={value} onValueChange={onValueChange} />
+      </View>
+    </Pressable>
   );
 }
 
-/** Full-width tappable row with a right chevron — used for navigation lists. */
+/* --------------------------------- Link row -------------------------------- */
+
+/** Navigation/preference row with 48 dp target, trailing value and chevron. */
 export function LinkRow({
   title,
   subtitle,
@@ -460,35 +517,45 @@ export function LinkRow({
   chevron?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
+  const titleColor = tone === 'negative' ? d.color.expense : tone === 'accent' ? d.color.primary : d.color.ink;
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={[title, subtitle, value].filter(Boolean).join(', ')}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        paddingHorizontal: theme.spacing.lg,
-        paddingVertical: theme.spacing.md,
+        gap: d.space.item,
+        paddingVertical: d.space.item,
         minHeight: 56,
-        backgroundColor: pressed ? theme.colors.pressed : 'transparent',
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
       })}>
-      {icon ? <Ionicons name={icon} size={18} color={tone === 'negative' ? theme.colors.negative : theme.colors.textSecondary} /> : null}
-      <View style={{ flex: 1, gap: 2 }}>
-        <AppText variant="bodyMedium" tone={tone === 'primary' ? 'primary' : tone}>
+      {icon ? (
+        <Ionicons
+          name={icon}
+          size={d.size.iconRow}
+          color={tone === 'negative' ? d.color.expense : d.color.mutedInk}
+          accessible={false}
+        />
+      ) : null}
+      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+        <AppText variant="row" style={{ color: titleColor }}>
           {title}
         </AppText>
         {subtitle ? (
-          <AppText variant="caption" tone="muted">
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             {subtitle}
           </AppText>
         ) : null}
       </View>
       {value ? (
-        <AppText variant="bodySmall" tone="muted">
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
           {value}
         </AppText>
       ) : null}
-      {chevron ? <Ionicons name="chevron-forward" size={16} color={theme.colors.muted} /> : null}
+      {chevron ? <Ionicons name="chevron-forward" size={20} color={d.color.mutedInk} accessible={false} /> : null}
     </Pressable>
   );
 }

@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 
 import { useTheme } from '@/theme/theme';
-import { Card, KeyValueRow, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { Divider, IconName, KeyValueRow, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { Button, ProgressBar } from '@/components/ui/controls';
+import { Button, Chip, ProgressBar } from '@/components/ui/controls';
+import { MetricPanel } from '@/components/ui/primitives';
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
 import { AmountField, FormSheet, PickerSheet } from '@/components/ui/sheets';
+import { LedgerRow } from '@/components/ui/primitives';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
@@ -16,11 +19,11 @@ import { toast } from '@/stores/ui.store';
 import { addContribution, deleteGoal, getGoalProgress, listContributions, updateGoal } from '@/services/goals.service';
 import { listAccounts } from '@/services/accounts.service';
 import { formatDayMonth } from '@/utils/date';
-import { formatPercent } from '@/utils/money';
 
-/** Goal detail — progress, required pace, and the contribution history. */
+/** Goal detail — focal saved/target progress, plain facts, and contribution history. */
 export default function GoalDetailScreen() {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [contributeOpen, setContributeOpen] = useState(false);
@@ -29,6 +32,8 @@ export default function GoalDetailScreen() {
   const [accountPickerOpen, setAccountPickerOpen] = useState(false);
   const [editAmount, setEditAmount] = useState(0);
   const [editOpen, setEditOpen] = useState(false);
+  const [contributeError, setContributeError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const query = useQuery(async () => {
     if (!id) return null;
@@ -40,7 +45,13 @@ export default function GoalDetailScreen() {
 
   const accounts = useQuery(() => listAccounts(), []);
 
-  if (query.loading) return <ScrollScreen><LoadingBlock label="Loading goal…" /></ScrollScreen>;
+  if (query.loading) {
+    return (
+      <ScrollScreen>
+        <LoadingBlock label="Loading goal…" />
+      </ScrollScreen>
+    );
+  }
   if (query.error || !query.data) {
     return (
       <ScrollScreen>
@@ -52,143 +63,292 @@ export default function GoalDetailScreen() {
 
   const { progress, contributions } = query.data;
   const goal = progress.goal;
+  const linkedAccount = goal.linkedAccountId ? accounts.data?.find((account) => account.id === goal.linkedAccountId) ?? null : null;
+  const selectedContributionAccount = accountId ? accounts.data?.find((account) => account.id === accountId) ?? null : null;
+  const currencySymbol = money.currency === 'INR' ? '₹' : money.currency;
+  const percentLabel = `${money.percent(progress.percent, 0)} funded`;
 
   const contribute = async () => {
+    setContributeError(null);
     try {
       await addContribution({ goalId: goal.id, amount, accountId });
       toast.success('Contribution added');
       setContributeOpen(false);
       setAmount(0);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not contribute');
+      setContributeError(error instanceof Error ? error.message : 'Could not contribute');
+    }
+  };
+
+  const saveEdit = async () => {
+    setEditError(null);
+    try {
+      await updateGoal(goal.id, { targetAmount: editAmount });
+      setEditOpen(false);
+      toast.success('Target updated');
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : 'Could not update');
     }
   };
 
   const remove = async () => {
-    const ok = await confirm({ title: 'Delete this goal?', tone: 'danger', confirmLabel: 'Delete' });
+    const ok = await confirm({
+      title: 'Delete this goal?',
+      message: 'Contribution history is removed too. Money already moved stays in your accounts.',
+      tone: 'danger',
+      confirmLabel: 'Delete',
+    });
     if (!ok) return;
-    await deleteGoal(goal.id);
-    router.back();
+    try {
+      await deleteGoal(goal.id);
+      router.back();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not delete the goal');
+    }
   };
 
   return (
     <ScrollScreen>
-      <ScreenHeader
-        title={goal.name}
-        subtitle={progress.isComplete ? 'Fully funded' : `${formatPercent(progress.percent, 0)} funded`}
-        right={<Button label="Edit" variant="ghost" size="sm" onPress={() => { setEditAmount(goal.targetAmount); setEditOpen(true); }} />}
-      />
+      <ScreenHeader title={goal.name} subtitle={progress.isComplete ? 'Fully funded' : percentLabel} />
 
-      <View style={{ gap: theme.spacing.lg }}>
-        <Card>
-          <AppText variant="numericLarge">
-            {money.format(progress.saved)}
-            <AppText variant="caption" tone="muted">
-              {' '}
-              of {money.format(goal.targetAmount)}
-            </AppText>
-          </AppText>
-          <ProgressBar progress={progress.percent} height={10} color={goal.color} style={{ marginTop: theme.spacing.md }} />
-          <Row justify="space-between" style={{ marginTop: theme.spacing.sm }}>
-            <AppText variant="caption" tone="muted">
-              {formatPercent(progress.percent, 1)}
-            </AppText>
-            <AppText variant="caption" tone="muted">
-              {progress.remaining > 0 ? `${money.format(progress.remaining)} to go` : 'Target reached'}
-            </AppText>
-          </Row>
-          <View style={{ marginTop: theme.spacing.md }}>
-            {goal.targetDate ? (
-              <KeyValueRow label="Target date" value={formatDayMonth(new Date(goal.targetDate))} />
-            ) : null}
-            {progress.requiredMonthly !== null ? (
-              <KeyValueRow label="Required monthly" value={`${money.format(progress.requiredMonthly)}/month`} />
-            ) : null}
-            {progress.daysLeft !== null ? <KeyValueRow label="Days left" value={String(progress.daysLeft)} /> : null}
-            <KeyValueRow label="Contributions" value={String(progress.contributionsCount)} />
-            {progress.lastContributionDate ? (
-              <KeyValueRow label="Last contribution" value={formatDayMonth(new Date(progress.lastContributionDate))} />
-            ) : null}
-          </View>
-        </Card>
-
-        <Button label="Add contribution" size="lg" fullWidth onPress={() => setContributeOpen(true)} />
+      <View style={{ gap: d.space.section }}>
+        <MetricPanel
+          variant="focal"
+          label="Saved so far"
+          value={
+            <MoneyText
+              amount={progress.saved}
+              variant="display"
+              tone="neutral"
+              showSign={false}
+              style={{ color: d.color.onFocal }}
+            />
+          }
+          qualifier={`of ${money.format(goal.targetAmount)}`}
+          supporting={
+            <View style={{ gap: d.space.tight }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related }}>
+                <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                  {percentLabel}
+                </AppText>
+                {progress.isComplete ? (
+                  <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                    Target reached
+                  </AppText>
+                ) : (
+                  <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: d.space.tight }}>
+                    <MoneyText
+                      amount={progress.remaining}
+                      variant="meta"
+                      tone="neutral"
+                      showSign={false}
+                      style={{ color: d.color.onFocal }}
+                    />
+                    <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                      to go
+                    </AppText>
+                  </View>
+                )}
+              </View>
+              <ProgressBar
+                progress={progress.percent}
+                height={d.size.progressTrack}
+                color={d.color.onFocal}
+                trackColor={hexToRgba(d.color.onFocal, 0.2)}
+              />
+            </View>
+          }
+        />
 
         <View>
-          <AppText variant="label" tone="muted" style={{ marginBottom: theme.spacing.sm }}>
-            HISTORY
+          <KeyValueRow
+            label="Remaining"
+            value={
+              <MoneyText
+                amount={progress.remaining}
+                variant="money"
+                tone={progress.remaining > 0 ? 'neutral' : 'positive'}
+                showSign={false}
+              />
+            }
+          />
+          <Divider />
+          {progress.requiredMonthly !== null ? (
+            <>
+              <KeyValueRow
+                label="Needed per month (estimate)"
+                value={
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <MoneyText amount={progress.requiredMonthly} variant="money" tone="neutral" showSign={false} />
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      {goal.targetDate ? `to reach target by ${formatDayMonth(new Date(goal.targetDate))}` : 'to reach target'}
+                    </AppText>
+                  </View>
+                }
+              />
+              <Divider />
+            </>
+          ) : null}
+          {goal.targetDate ? (
+            <>
+              <KeyValueRow
+                label="Target date"
+                value={
+                  <AppText variant="row" style={{ color: d.color.ink }}>
+                    {formatDayMonth(new Date(goal.targetDate))}
+                  </AppText>
+                }
+              />
+              <Divider />
+            </>
+          ) : null}
+          {progress.daysLeft !== null ? (
+            <>
+              <KeyValueRow
+                label="Days left"
+                value={
+                  <AppText variant="row" style={{ color: d.color.ink }}>
+                    {String(progress.daysLeft)}
+                  </AppText>
+                }
+              />
+              <Divider />
+            </>
+          ) : null}
+          <KeyValueRow
+            label="Contributions"
+            value={
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                {String(progress.contributionsCount)}
+              </AppText>
+            }
+          />
+          {progress.lastContributionDate ? (
+            <>
+              <Divider />
+              <KeyValueRow
+                label="Last contribution"
+                value={
+                  <AppText variant="row" style={{ color: d.color.ink }}>
+                    {formatDayMonth(new Date(progress.lastContributionDate))}
+                  </AppText>
+                }
+              />
+            </>
+          ) : null}
+          <Divider />
+          <KeyValueRow
+            label="Linked account"
+            value={
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                {linkedAccount?.name ?? (goal.linkedAccountId ? 'Linked account' : 'Not linked')}
+              </AppText>
+            }
+          />
+        </View>
+
+        <View style={{ gap: d.space.related }}>
+          <Button
+            label="Add money"
+            fullWidth
+            onPress={() => {
+              setContributeError(null);
+              setContributeOpen(true);
+            }}
+          />
+          <Button
+            label="Edit target"
+            variant="secondary"
+            fullWidth
+            onPress={() => {
+              setEditError(null);
+              setEditAmount(goal.targetAmount);
+              setEditOpen(true);
+            }}
+          />
+        </View>
+
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Contributions
           </AppText>
           {contributions.length === 0 ? (
-            <EmptyState compact icon="flag-outline" title="No contributions yet" message="Add money to start tracking progress." />
+            <EmptyState compact title="No contributions yet" message="Add money to start tracking progress." />
           ) : (
-            <View style={{ backgroundColor: theme.colors.surface, borderRadius: theme.radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, overflow: 'hidden' }}>
+            <View>
               {[...contributions].reverse().map((entry, index) => (
-                <Row
-                  key={entry.id}
-                  justify="space-between"
-                  style={{
-                    paddingHorizontal: theme.spacing.lg,
-                    paddingVertical: theme.spacing.md,
-                    borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  }}>
-                  <View>
-                    <AppText variant="bodySmall">{formatDayMonth(new Date(entry.date))}</AppText>
-                    {entry.note ? (
-                      <AppText variant="caption" tone="muted">
-                        {entry.note}
-                      </AppText>
-                    ) : null}
-                  </View>
-                  <MoneyText amount={entry.amount} variant="numericBody" tone={entry.amount >= 0 ? 'positive' : 'negative'} showSign />
-                </Row>
+                <React.Fragment key={entry.id}>
+                  {index > 0 ? <Divider inset={d.size.ledgerIcon + d.size.ledgerRowGap} /> : null}
+                  <LedgerRow
+                    icon="add-circle-outline"
+                    iconColor={d.color.primary}
+                    title={formatDayMonth(new Date(entry.date))}
+                    subtitle={entry.note || undefined}
+                    amountMinor={entry.amount}
+                    amountTone="neutral"
+                    showSign={false}
+                  />
+                </React.Fragment>
               ))}
             </View>
           )}
         </View>
 
-        <Button label="Delete goal" variant="danger" fullWidth onPress={remove} />
+        <View style={{ gap: d.space.related }}>
+          <Divider />
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Deleting removes this goal and its contribution history. Money already moved stays in your accounts.
+          </AppText>
+          <Button label="Delete goal" variant="danger" fullWidth onPress={remove} />
+        </View>
       </View>
 
       <FormSheet
         visible={contributeOpen}
-        onClose={() => setContributeOpen(false)}
+        onClose={() => {
+          setContributeOpen(false);
+          setContributeError(null);
+        }}
         title={`Add to ${goal.name}`}
         submitLabel="Add contribution"
         onSubmit={contribute}
         submitDisabled={amount <= 0}>
-        <AmountField label="Contribution" valueMinor={amount} onChangeMinor={setAmount} currencySymbol={money.currency === 'INR' ? '₹' : money.currency} />
-        <Pressable onPress={() => setAccountPickerOpen(true)} android_ripple={{ color: theme.colors.ripple }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm, padding: theme.spacing.md, borderRadius: theme.radius.md, backgroundColor: theme.colors.inputBackground }}>
-            <Ionicons name="wallet-outline" size={16} color={theme.colors.textSecondary} />
-            <AppText variant="bodySmall" style={{ flex: 1 }}>
-              {accountId ? accounts.data?.find((account) => account.id === accountId)?.name ?? 'Account' : 'From account (optional)'}
-            </AppText>
-            <Ionicons name="chevron-forward" size={15} color={theme.colors.muted} />
-          </View>
-        </Pressable>
-        <AppText variant="caption" tone="muted">
+        <AmountField label="Contribution" valueMinor={amount} onChangeMinor={setAmount} currencySymbol={currencySymbol} />
+        <PickerRow
+          icon="wallet-outline"
+          label="From account (optional)"
+          value={selectedContributionAccount?.name ?? 'No account'}
+          placeholder={!selectedContributionAccount}
+          onPress={() => setAccountPickerOpen(true)}
+        />
+        {accountId ? <Chip label="Clear account" onPress={() => setAccountId(null)} /> : null}
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
           {goal.linkedAccountId
             ? 'Linked to an account — contributing also records a transfer.'
             : 'Not linked to an account — progress only, no money moves.'}
         </AppText>
+        {contributeError ? (
+          <AppText variant="meta" style={{ color: d.color.expense }} accessibilityLiveRegion="polite">
+            {contributeError}
+          </AppText>
+        ) : null}
       </FormSheet>
 
       <FormSheet
         visible={editOpen}
-        onClose={() => setEditOpen(false)}
+        onClose={() => {
+          setEditOpen(false);
+          setEditError(null);
+        }}
         title="Edit target"
         submitLabel="Save target"
-        onSubmit={async () => {
-          try {
-            await updateGoal(goal.id, { targetAmount: editAmount });
-            setEditOpen(false);
-            toast.success('Target updated');
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : 'Could not update');
-          }
-        }}>
-        <AmountField label="Target amount" valueMinor={editAmount} onChangeMinor={setEditAmount} currencySymbol={money.currency === 'INR' ? '₹' : money.currency} />
+        onSubmit={saveEdit}>
+        <AmountField label="Target amount" valueMinor={editAmount} onChangeMinor={setEditAmount} currencySymbol={currencySymbol} />
+        {editError ? (
+          <AppText variant="meta" style={{ color: d.color.expense }} accessibilityLiveRegion="polite">
+            {editError}
+          </AppText>
+        ) : null}
       </FormSheet>
 
       <PickerSheet
@@ -199,7 +359,7 @@ export default function GoalDetailScreen() {
           id: account.id,
           label: account.name,
           subtitle: money.format(account.currentBalance),
-          icon: 'wallet-outline' as const,
+          icon: 'wallet-outline' as IconName,
         }))}
         selectedId={accountId}
         onSelect={(item) => {
@@ -208,5 +368,50 @@ export default function GoalDetailScreen() {
         }}
       />
     </ScrollScreen>
+  );
+}
+
+function PickerRow({
+  icon,
+  label,
+  value,
+  placeholder,
+  onPress,
+}: {
+  icon: IconName;
+  label: string;
+  value: string;
+  placeholder?: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${label}: ${value}`}
+      style={({ pressed }) => ({
+        minHeight: d.size.field,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: d.space.item,
+        paddingHorizontal: d.size.fieldHorizontalInset,
+        borderRadius: d.shape.input,
+        borderWidth: 1,
+        borderColor: d.color.outline,
+        backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+      })}>
+      <Ionicons name={icon} size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {label}
+        </AppText>
+        <AppText variant="body" numberOfLines={1} style={{ color: placeholder ? d.color.mutedInk : d.color.ink }}>
+          {value}
+        </AppText>
+      </View>
+      <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+    </Pressable>
   );
 }

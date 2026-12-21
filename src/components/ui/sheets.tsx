@@ -8,6 +8,7 @@ import {
   View,
   useWindowDimensions,
   type StyleProp,
+  type TextStyle,
   type ViewStyle,
 } from 'react-native';
 import {
@@ -24,9 +25,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useSettingsStore } from '@/stores/settings.store';
 import { useTheme } from '@/theme/theme';
+import { hexToRgba } from '@/theme/design';
 import { AppText } from './text';
 import { Button, Chip } from './controls';
-import { PressableBounce } from './bounce';
+import { Divider } from './layout';
 import { EmptyState } from './feedback';
 import { AppCalendar, PickerDayCell } from './calendar';
 import { addDays, fromISODate, toISODate } from '@/utils/date';
@@ -57,22 +59,23 @@ export interface BottomSheetProps {
  * has no native window, stacks sheets correctly, handles the Android back
  * button and the keyboard, and keeps the same API for every caller.
  */
-export function BottomSheet({ visible, onClose, title, children, maxHeightRatio = 0.88, footer, bare }: BottomSheetProps) {
+export function BottomSheet({ visible, onClose, title, children, maxHeightRatio = 0.85, footer, bare }: BottomSheetProps) {
   const theme = useTheme();
+  const d = theme.design;
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const sheetRef = useRef<BottomSheetModal>(null);
   const visibleRef = useRef(visible);
   const firstRender = useRef(true);
   const onCloseRef = useRef(onClose);
-  const c = theme.m3.color;
 
   useEffect(() => {
     visibleRef.current = visible;
     onCloseRef.current = onClose;
   });
 
-  const maxHeight = Math.max(280, Math.min(height * maxHeightRatio, height - insets.top - 24));
+  // §07: cap at 85% of usable height, then scroll the body with fixed actions.
+  const maxHeight = Math.max(280, Math.min(height * maxHeightRatio, height - insets.top - d.space.section));
 
   useEffect(() => {
     if (firstRender.current) {
@@ -123,63 +126,74 @@ export function BottomSheet({ visible, onClose, title, children, maxHeightRatio 
 
   const renderHandle = useCallback(
     () => (
-      <View style={{ paddingTop: theme.spacing.lg, paddingBottom: theme.spacing.sm, alignItems: 'center' }}>
+      <View
+        style={{
+          paddingTop: d.size.sheetHandleTopGap,
+          paddingBottom: d.size.sheetHandleBottomGap,
+          paddingHorizontal: d.size.sheetContentPadding,
+        }}>
         <View
           style={{
-            width: theme.m3.size.sheetHandleWidth,
-            height: theme.m3.size.sheetHandleHeight,
-            borderRadius: theme.m3.size.sheetHandleHeight / 2,
-            backgroundColor: c.onSurfaceVariant,
-            opacity: 0.4,
+            width: d.size.sheetHandleWidth,
+            height: d.size.sheetHandleHeight,
+            borderRadius: d.size.sheetHandleHeight / 2,
+            backgroundColor: d.color.outline,
+            alignSelf: 'center',
           }}
         />
-        {title ? (
-          <AppText variant="titleLarge" style={{ marginTop: theme.spacing.md }}>
-            {title}
-          </AppText>
-        ) : null}
-        <Pressable
-          onPress={() => onCloseRef.current()}
-          hitSlop={10}
-          accessibilityRole="button"
-          accessibilityLabel="Close"
-          style={({ pressed }) => ({
-            position: 'absolute',
-            top: theme.spacing.sm,
-            right: theme.spacing.lg,
-            width: 40,
-            height: 40,
-            borderRadius: theme.m3.shape.full,
+        <View
+          style={{
+            flexDirection: 'row',
             alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: pressed ? theme.colors.pressed : 'transparent',
-          })}>
-          <Ionicons name="close" size={22} color={c.onSurfaceVariant} />
-        </Pressable>
+            minHeight: d.size.touchTarget,
+            gap: d.space.related,
+          }}>
+          {title ? (
+            <AppText variant="title" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+              {title}
+            </AppText>
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
+          <Pressable
+            onPress={() => onCloseRef.current()}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+            style={({ pressed }) => ({
+              width: d.size.touchTarget,
+              height: d.size.touchTarget,
+              borderRadius: d.shape.dialog,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: pressed ? d.color.pressed : 'transparent',
+            })}>
+            <Ionicons name="close" size={d.size.iconToolbar} color={d.color.ink} />
+          </Pressable>
+        </View>
       </View>
     ),
     // `onClose` is read through a ref so typing in a field never remounts the
     // handle (which would interrupt an in-flight drag).
-    [theme, title, c.onSurfaceVariant],
+    [d, title],
   );
 
   const renderFooter = useCallback(
     ({ animatedFooterPosition }: BottomSheetFooterProps) => (
-      <BottomSheetFooter animatedFooterPosition={animatedFooterPosition} bottomInset={insets.bottom}>
+      <BottomSheetFooter animatedFooterPosition={animatedFooterPosition} bottomInset={0}>
         <View
           style={{
-            paddingHorizontal: theme.spacing.lg,
-            paddingTop: theme.spacing.sm,
-            paddingBottom: theme.spacing.md,
-            backgroundColor: c.surfaceContainerLow,
+            paddingHorizontal: d.size.sheetContentPadding,
+            paddingTop: d.space.item,
+            paddingBottom: d.space.item + insets.bottom,
+            backgroundColor: d.color.surface,
             borderTopWidth: StyleSheet.hairlineWidth,
-            borderTopColor: c.outlineVariant,
+            borderTopColor: d.color.divider,
           }}>
           {footer}
         </View>
       </BottomSheetFooter>
     ),
-    [footer, insets.bottom, theme, c.outlineVariant, c.surfaceContainerLow],
+    [footer, insets.bottom, d],
   );
 
   return (
@@ -203,14 +217,14 @@ export function BottomSheet({ visible, onClose, title, children, maxHeightRatio 
       accessible
       accessibilityLabel={title}
       backgroundStyle={{
-        backgroundColor: c.surfaceContainerLow,
-        borderTopLeftRadius: theme.m3.shape.extraLarge,
-        borderTopRightRadius: theme.m3.shape.extraLarge,
+        backgroundColor: d.color.surface,
+        borderTopLeftRadius: d.shape.sheetTop,
+        borderTopRightRadius: d.shape.sheetTop,
       }}>
       <BottomSheetScrollView
         contentContainerStyle={{
-          paddingHorizontal: bare ? 0 : theme.spacing.lg,
-          paddingBottom: theme.spacing.md + (footer ? 0 : Math.max(insets.bottom, theme.spacing.md)),
+          paddingHorizontal: bare ? 0 : d.size.sheetContentPadding,
+          paddingBottom: footer ? 0 : Math.max(insets.bottom, d.space.block),
         }}
         enableFooterMarginAdjustment={Boolean(footer)}
         keyboardShouldPersistTaps="handled"
@@ -221,6 +235,9 @@ export function BottomSheet({ visible, onClose, title, children, maxHeightRatio 
     </BottomSheetModal>
   );
 }
+
+/** Contract role alias for the single bottom-sheet engine. */
+export const Sheet = BottomSheet;
 
 /* -------------------------------- Picker sheet ------------------------------ */
 
@@ -266,6 +283,7 @@ export function PickerSheet({
   footer?: React.ReactNode;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [search, setSearch] = useState('');
 
   useEffect(() => {
@@ -300,25 +318,32 @@ export function PickerSheet({
         style={{
           flexDirection: 'row',
           alignItems: 'center',
-          gap: theme.spacing.sm,
-          backgroundColor: theme.m3.color.surfaceContainerHigh,
-          borderRadius: theme.m3.shape.full,
-          paddingHorizontal: theme.spacing.lg,
-          height: theme.m3.size.searchBar,
-          marginBottom: theme.spacing.md,
+          gap: d.space.related,
+          backgroundColor: d.color.mutedSurface,
+          borderRadius: d.shape.input,
+          borderWidth: 1,
+          borderColor: d.color.outline,
+          paddingHorizontal: d.size.fieldHorizontalInset,
+          minHeight: d.size.field,
+          marginBottom: d.space.item,
         }}>
-        <Ionicons name="search" size={22} color={theme.m3.color.onSurfaceVariant} />
+        <Ionicons name="search-outline" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
         <TextInput
           value={search}
           onChangeText={setSearch}
           placeholder={searchPlaceholder}
-          placeholderTextColor={theme.m3.color.onSurfaceVariant}
-          style={{ flex: 1, color: theme.m3.color.onSurface, fontFamily: theme.typography.bodyLarge.fontFamily, fontSize: theme.typography.bodyLarge.fontSize, paddingVertical: 0 }}
+          placeholderTextColor={d.color.mutedInk}
+          accessibilityLabel="Search options"
+          style={{ flex: 1, color: d.color.ink, ...d.type.body, paddingVertical: 0 }}
           autoCorrect={false}
         />
         {search ? (
-          <Pressable onPress={() => setSearch('')} hitSlop={8}>
-            <Ionicons name="close-circle" size={20} color={theme.m3.color.onSurfaceVariant} />
+          <Pressable
+            onPress={() => setSearch('')}
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+            style={{ width: d.size.touchTarget, height: d.size.touchTarget, alignItems: 'center', justifyContent: 'center' }}>
+            <Ionicons name="close-circle" size={d.size.iconRow} color={d.color.mutedInk} />
           </Pressable>
         ) : null}
       </View>
@@ -326,84 +351,105 @@ export function PickerSheet({
       {createLabel && onCreate ? (
         <Pressable
           onPress={onCreate}
+          accessibilityRole="button"
+          accessibilityLabel={createLabel}
           style={({ pressed }) => ({
             flexDirection: 'row',
             alignItems: 'center',
-            gap: theme.spacing.md,
-            paddingVertical: theme.spacing.md,
-            opacity: pressed ? 0.7 : 1,
+            gap: d.space.item,
+            minHeight: 56,
+            paddingVertical: d.space.item,
+            backgroundColor: pressed ? d.color.pressed : 'transparent',
           })}>
           <View
             style={{
-              width: 34,
-              height: 34,
-              borderRadius: theme.radius.md,
-              backgroundColor: `${theme.colors.accent.base}22`,
+              width: d.size.ledgerIcon,
+              height: d.size.ledgerIcon,
+              borderRadius: d.shape.categoryTile,
+              backgroundColor: d.color.focal,
               alignItems: 'center',
               justifyContent: 'center',
             }}>
-            <Ionicons name="add" size={18} color={theme.colors.accent.base} />
+            <Ionicons name="add" size={d.size.iconRow} color={d.color.onFocal} />
           </View>
-          <AppText variant="bodyMedium" tone="accent">
+          <AppText variant="row" style={{ color: d.color.primary, flex: 1 }}>
             {createLabel}
           </AppText>
         </Pressable>
       ) : null}
 
       {filtered.length === 0 ? (
-        <EmptyState icon="search-outline" title={emptyTitle} message={emptyMessage} compact />
+        <EmptyState title={emptyTitle} message={emptyMessage} compact />
       ) : (
         sections.map(([section, sectionItems]) => (
-          <View key={section || 'all'}>
+          <View key={section || 'all'} style={{ marginTop: section ? d.space.item : 0 }}>
             {section ? (
-              <AppText variant="label" tone="muted" style={{ marginTop: theme.spacing.md, marginBottom: theme.spacing.xs }}>
+              <AppText variant="meta" style={{ color: d.color.mutedInk, marginBottom: d.space.tight }}>
                 {section}
               </AppText>
             ) : null}
-            {sectionItems.map((item) => {
+            {sectionItems.map((item, index) => {
               const selected = selectedIds ? selectedIds.includes(item.id) : item.id === selectedId;
+              const tint = item.color ?? d.color.primary;
               return (
-                <PressableBounce
-                  key={item.id}
-                  onPress={() => onSelect(item)}
-                  scaleTo={0.98}
-                  accessibilityRole="button"
-                  accessibilityLabel={item.label}
-                  accessibilityState={{ selected }}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: theme.spacing.md,
-                    paddingVertical: theme.spacing.md,
-                    paddingHorizontal: selected ? theme.spacing.sm : 0,
-                    borderRadius: theme.radius.md,
-                    backgroundColor: selected ? `${item.color ?? theme.colors.accent.base}14` : 'transparent',
-                  }}>
-                  {item.icon ? (
-                    <View
-                      style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: theme.radius.md,
-                        backgroundColor: `${item.color ?? theme.colors.accent.base}22`,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}>
-                      <Ionicons name={item.icon} size={17} color={item.color ?? theme.colors.accent.base} />
-                    </View>
-                  ) : null}
-                  <View style={{ flex: 1 }}>
-                    <AppText variant="bodyMedium" numberOfLines={1}>
-                      {item.label}
-                    </AppText>
-                    {item.subtitle ? (
-                      <AppText variant="caption" tone="muted" numberOfLines={1}>
-                        {item.subtitle}
+                <React.Fragment key={item.id}>
+                  {index > 0 ? <Divider /> : null}
+                  <Pressable
+                    onPress={() => onSelect(item)}
+                    accessibilityRole="button"
+                    accessibilityLabel={[item.label, item.subtitle].filter(Boolean).join(', ')}
+                    accessibilityState={{ selected }}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: d.size.ledgerRowGap,
+                      minHeight: d.size.ledgerRowTwoLine,
+                      paddingVertical: d.space.item,
+                      paddingHorizontal: d.space.related,
+                      marginHorizontal: -d.space.related,
+                      borderRadius: d.shape.input,
+                      backgroundColor: pressed ? d.color.pressed : 'transparent',
+                    })}>
+                    {item.icon ? (
+                      <View
+                        style={{
+                          width: d.size.ledgerIcon,
+                          height: d.size.ledgerIcon,
+                          borderRadius: d.shape.categoryTile,
+                          backgroundColor: hexToRgba(tint, theme.mode === 'dark' ? 0.22 : 0.12),
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}>
+                        <Ionicons name={item.icon} size={d.size.iconRow} color={tint} />
+                      </View>
+                    ) : (
+                      <View style={{ width: d.size.ledgerIcon, height: d.size.ledgerIcon }} />
+                    )}
+                    <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                      <AppText variant="row" numberOfLines={1} style={{ color: d.color.ink }}>
+                        {item.label}
                       </AppText>
+                      {item.subtitle ? (
+                        <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={1}>
+                          {item.subtitle}
+                        </AppText>
+                      ) : null}
+                    </View>
+                    {selected ? (
+                      <View
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: 12,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor: d.color.focal,
+                        }}>
+                        <Ionicons name="checkmark" size={d.size.iconInline} color={d.color.onFocal} />
+                      </View>
                     ) : null}
-                  </View>
-                  {selected ? <Ionicons name="checkmark-circle" size={20} color={theme.colors.accent.base} /> : null}
-                </PressableBounce>
+                  </Pressable>
+                </React.Fragment>
               );
             })}
           </View>
@@ -439,6 +485,7 @@ export function DatePickerSheet({
   maxDate?: string;
 }) {
   const theme = useTheme();
+  const d = theme.design;
 
   const today = new Date();
   const quick = [
@@ -454,7 +501,7 @@ export function DatePickerSheet({
 
   return (
     <BottomSheet visible={visible} onClose={onClose} title={title} maxHeightRatio={0.86}>
-      <View style={{ flexDirection: 'row', gap: theme.spacing.sm, marginBottom: theme.spacing.md }}>
+      <View style={{ flexDirection: 'row', gap: d.space.related, marginBottom: d.space.item }}>
         {quick.map((entry) => (
           <Chip
             key={entry.label}
@@ -510,13 +557,14 @@ export function FormSheet({
   onDelete?: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <BottomSheet
       visible={visible}
       onClose={onClose}
       title={title}
       footer={
-        <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
+        <View style={{ flexDirection: 'row', gap: d.space.related }}>
           {destructive && onDelete ? (
             <Button label="Delete" variant="danger" onPress={onDelete} style={{ flex: 1 }} />
           ) : null}
@@ -528,7 +576,7 @@ export function FormSheet({
           />
         </View>
       }>
-      <View style={{ gap: theme.spacing.lg, paddingBottom: theme.spacing.sm }}>{children}</View>
+      <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>{children}</View>
     </BottomSheet>
   );
 }
@@ -547,6 +595,7 @@ export function Field({
   suffix,
   style,
   money,
+  error,
 }: {
   label?: string;
   value: string;
@@ -560,16 +609,19 @@ export function Field({
   style?: StyleProp<ViewStyle>;
   /** Formats digits as they are typed (1,23,456.78) and returns the raw string. */
   money?: boolean;
+  /** Inline validation message (§07: 4 dp below the control). */
+  error?: string | null;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const grouping = useSettingsStore((state) => state.general.numberGrouping);
   const displayValue = money ? formatAmountInput(value, grouping) : value;
   const [focused, setFocused] = React.useState(false);
-  const c = theme.m3.color;
+  const invalid = Boolean(error);
   return (
-    <View style={[{ gap: theme.spacing.xs }, style]}>
+    <View style={[{ gap: d.space.tight }, style]}>
       {label ? (
-        <AppText variant="labelMedium" tone="secondary">
+        <AppText variant="action" style={{ color: d.color.ink }}>
           {label}
         </AppText>
       ) : null}
@@ -577,19 +629,17 @@ export function Field({
         style={{
           flexDirection: 'row',
           alignItems: multiline ? 'flex-start' : 'center',
-          gap: theme.spacing.sm,
-          backgroundColor: c.surfaceContainerHighest,
-          borderTopLeftRadius: theme.m3.shape.extraSmall,
-          borderTopRightRadius: theme.m3.shape.extraSmall,
-          borderBottomWidth: focused ? 2 : 1,
-          borderBottomColor: focused ? c.primary : c.onSurfaceVariant,
-          paddingHorizontal: theme.spacing.lg,
-          paddingVertical: multiline ? theme.spacing.md : 0,
-          minHeight: 56,
-          minWidth: 0,
+          gap: d.space.related,
+          backgroundColor: d.color.mutedSurface,
+          borderRadius: d.shape.input,
+          borderWidth: focused ? 2 : 1,
+          borderColor: invalid ? d.color.expense : focused ? d.color.primary : d.color.outline,
+          paddingHorizontal: focused ? d.size.fieldHorizontalInset - 1 : d.size.fieldHorizontalInset,
+          paddingVertical: multiline ? d.space.item : 0,
+          minHeight: multiline ? 96 : d.size.field,
         }}>
         {prefix ? (
-          <AppText variant="bodyLarge" tone="muted">
+          <AppText variant="body" style={{ color: d.color.mutedInk }}>
             {prefix}
           </AppText>
         ) : null}
@@ -599,27 +649,33 @@ export function Field({
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           placeholder={placeholder}
-          placeholderTextColor={c.onSurfaceVariant}
+          placeholderTextColor={d.color.mutedInk}
           keyboardType={keyboardType}
           multiline={multiline}
           autoFocus={autoFocus}
+          accessibilityLabel={label}
+          accessibilityHint={error ?? undefined}
           style={{
             flex: 1,
             minWidth: 0,
-            color: c.onSurface,
-            fontFamily: theme.typography.bodyLarge.fontFamily,
-            fontSize: theme.typography.bodyLarge.fontSize,
+            color: d.color.ink,
+            ...d.type.body,
             paddingVertical: 0,
-            minHeight: multiline ? 64 : undefined,
             textAlignVertical: multiline ? 'top' : 'center',
+            ...(Platform.OS === 'web' ? { outlineStyle: 'none' as unknown as TextStyle['outlineStyle'] } : null),
           }}
         />
         {suffix ? (
-          <AppText variant="bodyLarge" tone="muted">
+          <AppText variant="body" style={{ color: d.color.mutedInk }}>
             {suffix}
           </AppText>
         ) : null}
       </View>
+      {error ? (
+        <AppText variant="meta" style={{ color: d.color.expense }} accessibilityLiveRegion="polite">
+          {error}
+        </AppText>
+      ) : null}
     </View>
   );
 }

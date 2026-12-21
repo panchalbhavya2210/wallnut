@@ -1,20 +1,20 @@
 import React, { useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Image, Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { HeaderMenuButton } from '@/components/HeaderMenuButton';
-import { IconName, KeyValueRow, Row } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { Divider, KeyValueRow, ScrollScreen, ScreenHeader, SectionHeader, type IconName } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, Chip, IconButton } from '@/components/ui/controls';
+import { MetricPanel, StatusLabel } from '@/components/ui/primitives';
 import { ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
 import { PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
-import { useMoney } from '@/hooks/useMoney';
 import { toast } from '@/stores/ui.store';
 import { addAttachment, deleteAttachment, listAttachments } from '@/services/attachments.service';
 import { ACCOUNT_TYPE_LABELS, getAccount } from '@/services/accounts.service';
@@ -24,18 +24,41 @@ import {
   deleteTransaction,
   getTransactionDetail,
   markReviewed,
-  updateTransaction,
 } from '@/services/transactions.service';
 import { formatDayLabel, fromISODate } from '@/utils/date';
 
 /**
- * Transaction detail — everything about one ledger entry: splits, tags,
- * receipts, review state, and one-tap edit / duplicate / delete.
+ * Transaction detail — DESIGN.md §08 Detail template.
+ * Identity → exact figure and status → explanation → related records
+ * (splits, tags, receipts) → secondary actions and a separated delete.
  */
+
+const CAPTURE_SOURCE_LABELS: Record<string, string> = {
+  csv: 'Imported',
+  json: 'Imported',
+  ofx: 'Imported',
+  pdf: 'Imported',
+  sms: 'From SMS',
+  notification: 'From notification',
+  widget: 'From widget',
+  ai: 'From AI',
+};
+
+const TYPE_LABELS: Record<string, string> = {
+  expense: 'Expense',
+  income: 'Income',
+  transfer: 'Transfer',
+  refund: 'Refund',
+  adjustment: 'Adjustment',
+  lending: 'Lending',
+  borrowing: 'Borrowing',
+  debt_payment: 'Debt payment',
+};
+
 export default function TransactionDetailScreen() {
   const theme = useTheme();
-  const insets = useSafeAreaInsets();
-  const money = useMoney();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
 
@@ -54,26 +77,81 @@ export default function TransactionDetailScreen() {
 
   if (query.loading) {
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.background, paddingTop: insets.top + 12 }}>
+      <ScrollScreen>
+        <ScreenHeader title="Transaction" />
         <LoadingBlock label="Loading transaction…" />
-      </View>
+      </ScrollScreen>
     );
   }
 
   if (query.error || !query.data) {
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.background, paddingTop: insets.top + 12 }}>
+      <ScrollScreen>
+        <ScreenHeader title="Transaction" />
         <ErrorBlock message={query.error?.message ?? 'This transaction no longer exists.'} onRetry={query.refresh} />
-        <View style={{ paddingHorizontal: theme.spacing.lg }}>
-          <Button label="Back" variant="secondary" onPress={() => router.back()} />
-        </View>
-      </View>
+        <Button
+          label="Back"
+          variant="secondary"
+          onPress={() => router.back()}
+          style={{ marginTop: d.space.block, alignSelf: 'flex-start' }}
+        />
+      </ScrollScreen>
     );
   }
 
   const { detail, account, category, tags, attachments } = query.data;
   const isTransfer = detail.isTransfer;
   const sign = detail.type === 'income' || detail.type === 'refund' ? 1 : -1;
+  const signedAmount = sign * Math.abs(detail.amount);
+  const typeLabel = TYPE_LABELS[detail.type] ?? 'Transaction';
+  const title = detail.merchant || detail.description || category?.name || 'Transaction';
+  const parsedDate = fromISODate(detail.date);
+  const dateLabel = parsedDate ? formatDayLabel(parsedDate) : detail.date;
+  const captureLabel =
+    detail.captureSource && detail.captureSource !== 'manual'
+      ? CAPTURE_SOURCE_LABELS[detail.captureSource] ?? 'Imported'
+      : null;
+  const iconColor = isTransfer ? d.color.primary : (category?.color ?? d.color.primary);
+  const iconName = ((isTransfer ? 'swap-horizontal-outline' : category?.icon) as IconName) ?? 'pricetag-outline';
+
+  const accountLine = isTransfer
+    ? `${account?.name ?? detail.accountName ?? 'From account'} → ${detail.transferAccountName ?? 'Destination account'}`
+    : account
+      ? `${account.name} · ${ACCOUNT_TYPE_LABELS[account.type]}`
+      : detail.accountName;
+
+  const detailRows: { key: string; label: string; value: string; stacked?: boolean }[] = [];
+  if (isTransfer) {
+    detailRows.push({
+      key: 'transfer',
+      label: 'Transfer',
+      value: `${account?.name ?? detail.accountName ?? 'From account'} → ${detail.transferAccountName ?? 'Destination account'}`,
+    });
+  } else {
+    detailRows.push({
+      key: 'category',
+      label: 'Category',
+      value: category?.name ?? detail.categoryName ?? 'Uncategorised',
+    });
+    detailRows.push({
+      key: 'account',
+      label: 'Account',
+      value: account ? `${account.name} · ${ACCOUNT_TYPE_LABELS[account.type]}` : detail.accountName,
+    });
+  }
+  if (detail.merchant) detailRows.push({ key: 'merchant', label: 'Merchant', value: detail.merchant });
+  if (detail.description) detailRows.push({ key: 'description', label: 'Description', value: detail.description, stacked: true });
+  if (detail.reference) detailRows.push({ key: 'reference', label: 'Reference', value: detail.reference });
+  if (detail.notes) detailRows.push({ key: 'notes', label: 'Notes', value: detail.notes, stacked: true });
+  detailRows.push({ key: 'recorded', label: 'Recorded', value: new Date(detail.createdAt).toLocaleString() });
+
+  const splitTotal = detail.splits.reduce((sum, split) => sum + Math.abs(split.amount), 0);
+  const splitRemainder = Math.abs(detail.amount) - splitTotal;
+
+  const toggleReviewed = async () => {
+    await markReviewed([detail.id], !detail.isReviewed);
+    toast.show(detail.isReviewed ? 'Marked as needing review' : 'Marked reviewed');
+  };
 
   const attachReceipt = async () => {
     try {
@@ -93,11 +171,18 @@ export default function TransactionDetailScreen() {
     }
   };
 
+  const removeAttachment = async (attachmentId: string) => {
+    const ok = await confirm({ title: 'Remove this attachment?', tone: 'danger', confirmLabel: 'Remove' });
+    if (!ok) return;
+    await deleteAttachment(attachmentId);
+    toast.show('Attachment removed');
+  };
+
   const removeTransaction = async () => {
     const ok = await confirm({
       title: 'Delete this transaction?',
       message: attachments.length > 0 ? 'Its receipts will be removed too.' : undefined,
-      confirmLabel: 'Delete',
+      confirmLabel: 'Delete transaction',
       tone: 'danger',
     });
     if (!ok) return;
@@ -132,198 +217,271 @@ export default function TransactionDetailScreen() {
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.background, paddingTop: insets.top }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: theme.spacing.lg, paddingVertical: theme.spacing.sm }}>
-        <IconButton icon="chevron-back" onPress={() => router.back()} accessibilityLabel="Back" />
-        <Row gap="xs">
+    <ScrollScreen>
+      <ScreenHeader
+        title={title}
+        right={
           <IconButton
-            icon={detail.isReviewed ? 'checkmark-done-outline' : 'alert-circle-outline'}
-            color={detail.isReviewed ? undefined : theme.colors.warning}
-            onPress={async () => {
-              await markReviewed([detail.id], !detail.isReviewed);
-              toast.show(detail.isReviewed ? 'Marked as needing review' : 'Marked reviewed');
-            }}
-            accessibilityLabel="Toggle reviewed"
+            icon="create-outline"
+            onPress={() => router.push(`/transaction/new?id=${detail.id}` as never)}
+            accessibilityLabel="Edit transaction"
           />
-          <IconButton icon="copy-outline" onPress={duplicate} accessibilityLabel="Duplicate" />
-          <IconButton icon="create-outline" onPress={() => router.push(`/transaction/new?id=${detail.id}` as never)} accessibilityLabel="Edit" />
-          <IconButton icon="trash-outline" color={theme.colors.negative} onPress={removeTransaction} accessibilityLabel="Delete" />
-          <HeaderMenuButton compact />
-        </Row>
-      </View>
+        }
+      />
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.colossal }} showsVerticalScrollIndicator={false}>
-        {/* Hero */}
-        <View style={{ alignItems: 'center', gap: theme.spacing.sm, paddingVertical: theme.spacing.xl }}>
-          <View
-            style={{
-              width: 54,
-              height: 54,
-              borderRadius: theme.radius.lg,
-              backgroundColor: `${category?.color ?? theme.colors.accent.base}22`,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}>
-            <Ionicons
-              name={((isTransfer ? 'swap-horizontal-outline' : category?.icon) as IconName) ?? 'pricetag-outline'}
-              size={24}
-              color={isTransfer ? theme.colors.accent.base : (category?.color ?? theme.colors.accent.base)}
-            />
+      <View style={{ gap: layout.sectionGap }}>
+        {/* Identity + focal exact figure */}
+        <View style={{ gap: d.space.item }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.item }}>
+            <View
+              style={{
+                width: d.size.ledgerIcon,
+                height: d.size.ledgerIcon,
+                borderRadius: d.shape.categoryTile,
+                backgroundColor: hexToRgba(iconColor, theme.mode === 'dark' ? 0.22 : 0.12),
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}>
+              <Ionicons name={iconName} size={d.size.iconRow} color={iconColor} accessible={false} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+              <AppText variant="section" style={{ color: d.color.ink }}>
+                {title}
+              </AppText>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                {isTransfer ? typeLabel : `${category?.name ?? detail.categoryName ?? 'Uncategorised'} · ${typeLabel}`}
+              </AppText>
+            </View>
           </View>
-          <AppText variant="numericLarge">
-            {money.format(sign * Math.abs(detail.amount), { sign: detail.type === 'income' || detail.type === 'refund' ? 'always' : 'auto' })}
-          </AppText>
-          <AppText variant="titleSmall" style={{ textAlign: 'center' }}>
-            {detail.merchant || detail.description || category?.name || 'Transaction'}
-          </AppText>
-          <Row gap="sm" wrap style={{ justifyContent: 'center' }}>
-            <Chip label={fromISODate(detail.date) ? formatDayLabel(fromISODate(detail.date)!) : detail.date} size="sm" />
-            <Chip label={detail.type.charAt(0).toUpperCase() + detail.type.slice(1)} size="sm" />
-            {detail.isRecurring ? <Chip label="Recurring" size="sm" icon="repeat-outline" /> : null}
-            {detail.installmentId ? <Chip label="Installment" size="sm" icon="layers-outline" /> : null}
-            {!detail.isReviewed ? <Chip label="Needs review" size="sm" selected color={theme.colors.warning} onPress={async () => {
-              await markReviewed([detail.id], true);
-              toast.show('Marked reviewed');
-            }} /> : null}
-          </Row>
+
+          <MetricPanel
+            variant="focal"
+            label={typeLabel}
+            value={
+              <MoneyText
+                amount={signedAmount}
+                variant="display"
+                tone="neutral"
+                showSign={detail.type === 'income' || detail.type === 'refund' ? true : undefined}
+                style={{ color: d.color.onFocal }}
+              />
+            }
+            qualifier={dateLabel}
+            supporting={
+              <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                {isTransfer ? `Transfer · ${accountLine}` : `Account · ${accountLine}`}
+              </AppText>
+            }
+          />
+
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.space.related }}>
+            <StatusLabel
+              label={detail.isReviewed ? 'Reviewed' : 'Needs review'}
+              tone={detail.isReviewed ? 'positive' : 'warning'}
+              icon={detail.isReviewed ? 'checkmark-circle-outline' : 'alert-circle-outline'}
+            />
+            {detail.isRecurring ? <StatusLabel label="Recurring" tone="neutral" icon="repeat-outline" /> : null}
+            {detail.installmentId ? <StatusLabel label="Installment" tone="neutral" icon="layers-outline" /> : null}
+            {captureLabel ? <StatusLabel label={captureLabel} tone="neutral" /> : null}
+          </View>
         </View>
 
-        {/* Details */}
-        <View style={{ backgroundColor: theme.colors.surface, borderRadius: theme.radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, padding: theme.spacing.lg, gap: 2 }}>
-          {isTransfer ? (
-            <KeyValueRow
-              label="Transfer"
-              value={`${account?.name ?? '—'} → ${detail.transferAccountName ?? '—'}`}
-            />
-          ) : (
-            <>
-              <KeyValueRow label="Category" value={category?.name ?? 'Uncategorised'} />
-              <KeyValueRow label="Account" value={account ? `${account.name} · ${ACCOUNT_TYPE_LABELS[account.type]}` : '—'} />
-            </>
-          )}
-          {detail.merchant ? <KeyValueRow label="Merchant" value={detail.merchant} /> : null}
-          {detail.description ? <KeyValueRow label="Description" value={detail.description} /> : null}
-          {detail.reference ? <KeyValueRow label="Reference" value={detail.reference} /> : null}
-          {detail.notes ? <KeyValueRow label="Notes" value={detail.notes} /> : null}
-          <KeyValueRow label="Recorded" value={new Date(detail.createdAt).toLocaleString()} />
+        {/* Explanation / details */}
+        <View style={{ gap: d.space.related }}>
+          <SectionHeader title="Details" />
+          <View>
+            {detailRows.map((row, index) => (
+              <React.Fragment key={row.key}>
+                {index > 0 ? <Divider /> : null}
+                {row.stacked ? (
+                  <View style={{ paddingVertical: d.space.related, gap: d.space.tight }}>
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      {row.label}
+                    </AppText>
+                    <AppText variant="body" style={{ color: d.color.ink }}>
+                      {row.value}
+                    </AppText>
+                  </View>
+                ) : (
+                  <KeyValueRow
+                    label={row.label}
+                    value={
+                      <AppText variant="row" style={{ color: d.color.ink, flexShrink: 1, textAlign: 'right' }}>
+                        {row.value}
+                      </AppText>
+                    }
+                  />
+                )}
+              </React.Fragment>
+            ))}
+          </View>
         </View>
 
         {/* Splits */}
         {detail.splits.length > 0 ? (
-          <View style={{ marginTop: theme.spacing.lg, backgroundColor: theme.colors.surface, borderRadius: theme.radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, padding: theme.spacing.lg }}>
-            <AppText variant="label" tone="muted" style={{ marginBottom: theme.spacing.sm }}>
-              SPLIT ACROSS {detail.splits.length} CATEGORIES
+          <View style={{ gap: d.space.related }}>
+            <SectionHeader title="Splits" />
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              Across {detail.splits.length} {detail.splits.length === 1 ? 'category' : 'categories'}
             </AppText>
-            {detail.splits.map((split) => (
-              <Row key={split.id} justify="space-between" style={{ paddingVertical: 6 }}>
-                <AppText variant="bodySmall">{split.categoryName}</AppText>
-                <MoneyText amount={split.amount} variant="numericCaption" tone="neutral" showSign={false} />
-              </Row>
-            ))}
-            <Row justify="space-between" style={{ marginTop: theme.spacing.sm, paddingTop: theme.spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }}>
-              <AppText variant="bodySmall" tone="secondary">
-                Total
-              </AppText>
-              <MoneyText amount={detail.splits.reduce((sum, split) => sum + split.amount, 0)} variant="numericBody" tone="neutral" showSign={false} />
-            </Row>
+            <View>
+              {detail.splits.map((split, index) => (
+                <React.Fragment key={split.id}>
+                  {index > 0 ? <Divider /> : null}
+                  <KeyValueRow
+                    label={split.categoryName}
+                    value={<MoneyText amount={Math.abs(split.amount)} variant="money" tone="neutral" showSign={false} />}
+                  />
+                </React.Fragment>
+              ))}
+              <Divider />
+              <KeyValueRow
+                label="Total split"
+                value={<MoneyText amount={splitTotal} variant="money" tone="neutral" showSign={false} />}
+              />
+              {splitRemainder !== 0 ? (
+                <>
+                  <Divider />
+                  <KeyValueRow
+                    label="Remainder"
+                    value={
+                      <MoneyText
+                        amount={Math.abs(splitRemainder)}
+                        variant="money"
+                        tone={splitRemainder < 0 ? 'negative' : 'neutral'}
+                        showSign={false}
+                      />
+                    }
+                  />
+                </>
+              ) : null}
+            </View>
           </View>
         ) : null}
 
         {/* Tags */}
-        <View style={{ marginTop: theme.spacing.lg, backgroundColor: theme.colors.surface, borderRadius: theme.radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, padding: theme.spacing.lg }}>
-          <Row justify="space-between">
-            <AppText variant="label" tone="muted">
-              TAGS
+        <View style={{ gap: d.space.related }}>
+          <SectionHeader
+            title="Tags"
+            actionLabel={detail.tagIds.length > 0 ? 'Edit' : 'Add'}
+            onAction={() => setTagPickerOpen(true)}
+          />
+          {detail.tagIds.length === 0 ? (
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              No tags yet — useful for trips, work or tax.
             </AppText>
-            <Pressable onPress={() => setTagPickerOpen(true)} hitSlop={8}>
-              <AppText variant="captionMedium" tone="accent">
-                {detail.tagIds.length > 0 ? 'Edit' : 'Add'}
-              </AppText>
-            </Pressable>
-          </Row>
-          <Row gap="sm" wrap style={{ marginTop: theme.spacing.md }}>
-            {detail.tagIds.length === 0 ? (
-              <AppText variant="caption" tone="muted">
-                No tags yet — useful for trips, work or tax.
-              </AppText>
-            ) : (
-              detail.tagIds.map((tagId) => {
+          ) : (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.space.related }}>
+              {detail.tagIds.map((tagId) => {
                 const tag = tags.find((entry) => entry.id === tagId);
                 if (!tag) return null;
-                return <Chip key={tagId} label={tag.name} size="sm" selected color={tag.color} onPress={() => setTagPickerOpen(true)} />;
-              })
-            )}
-          </Row>
+                return (
+                  <Chip
+                    key={tagId}
+                    label={tag.name}
+                    size="sm"
+                    selected
+                    color={tag.color}
+                    onPress={() => setTagPickerOpen(true)}
+                    accessibilityLabel={`Tag ${tag.name}. Edit tags`}
+                  />
+                );
+              })}
+            </View>
+          )}
         </View>
 
         {/* Receipts */}
-        <View style={{ marginTop: theme.spacing.lg, backgroundColor: theme.colors.surface, borderRadius: theme.radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, padding: theme.spacing.lg }}>
-          <Row justify="space-between">
-            <AppText variant="label" tone="muted">
-              RECEIPTS
-            </AppText>
-            <Pressable onPress={attachReceipt} hitSlop={8}>
-              <AppText variant="captionMedium" tone="accent">
-                Attach
-              </AppText>
-            </Pressable>
-          </Row>
+        <View style={{ gap: d.space.related }}>
+          <SectionHeader title="Receipts" actionLabel="Attach" onAction={() => void attachReceipt()} />
           {attachments.length === 0 ? (
-            <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.md }}>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               No receipts attached. Stored locally on this device only.
             </AppText>
           ) : (
-            <Row gap="sm" wrap style={{ marginTop: theme.spacing.md }}>
-              {attachments.map((attachment) => (
-                <Pressable
-                  key={attachment.id}
-                  onLongPress={async () => {
-                    const ok = await confirm({ title: 'Remove this attachment?', tone: 'danger', confirmLabel: 'Remove' });
-                    if (ok) {
-                      await deleteAttachment(attachment.id);
-                      toast.show('Attachment removed');
-                    }
-                  }}
-                  style={{
-                    width: 84,
-                    height: 84,
-                    borderRadius: theme.radius.md,
-                    backgroundColor: theme.colors.inputBackground,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.colors.border,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    overflow: 'hidden',
-                  }}>
-                  {attachment.kind === 'image' ? (
-                    <Image source={{ uri: attachment.uri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
-                  ) : (
-                    <Ionicons name={attachment.kind === 'pdf' ? 'document-text-outline' : 'attach-outline'} size={22} color={theme.colors.textSecondary} />
-                  )}
-                </Pressable>
-              ))}
-            </Row>
+            <View>
+              {attachments.map((attachment, index) => {
+                const name = attachment.name ?? 'Receipt';
+                return (
+                  <React.Fragment key={attachment.id}>
+                    {index > 0 ? <Divider /> : null}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.item, minHeight: 56 }}>
+                      <Pressable
+                        onLongPress={() => void removeAttachment(attachment.id)}
+                        accessible={false}
+                        style={({ pressed }) => ({
+                          width: 56,
+                          height: 56,
+                          borderRadius: d.shape.input,
+                          backgroundColor: d.color.mutedSurface,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          overflow: 'hidden',
+                          opacity: pressed ? 0.8 : 1,
+                        })}>
+                        {attachment.kind === 'image' ? (
+                          <Image source={{ uri: attachment.uri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                        ) : (
+                          <Ionicons
+                            name={attachment.kind === 'pdf' ? 'document-text-outline' : 'attach-outline'}
+                            size={d.size.iconRow}
+                            color={d.color.mutedInk}
+                            accessible={false}
+                          />
+                        )}
+                      </Pressable>
+                      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                        <AppText variant="row" numberOfLines={1} style={{ color: d.color.ink }}>
+                          {name}
+                        </AppText>
+                        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                          {attachment.kind === 'image' ? 'Image receipt' : attachment.kind === 'pdf' ? 'PDF receipt' : 'Attachment'}
+                        </AppText>
+                      </View>
+                      <IconButton
+                        icon="trash-outline"
+                        onPress={() => void removeAttachment(attachment.id)}
+                        accessibilityLabel={`Remove ${name}`}
+                      />
+                    </View>
+                  </React.Fragment>
+                );
+              })}
+            </View>
           )}
-          <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-            Long-press a receipt to remove it.
-          </AppText>
+          {attachments.length > 0 ? (
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              Receipts stay on this device. Remove one with its remove button.
+            </AppText>
+          ) : null}
         </View>
 
-        <View style={{ marginTop: theme.spacing.xl, gap: theme.spacing.sm }}>
+        {/* Actions */}
+        <View style={{ gap: d.space.item }}>
           <Button
-            label="Edit transaction"
+            label={detail.isReviewed ? 'Mark unreviewed' : 'Mark reviewed'}
             variant="secondary"
             fullWidth
-            onPress={() => router.push(`/transaction/new?id=${detail.id}` as never)}
+            onPress={() => void toggleReviewed()}
           />
-          <Button label="Delete" variant="danger" fullWidth onPress={removeTransaction} />
+          <Button label="Duplicate" variant="secondary" fullWidth onPress={() => void duplicate()} />
+          <View style={{ marginTop: d.space.related, gap: d.space.related }}>
+            <Divider />
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              {attachments.length > 0
+                ? 'Deleting removes this entry and its receipts from your ledger. This cannot be undone.'
+                : 'Deleting removes this entry from your ledger. This cannot be undone.'}
+            </AppText>
+            <Button label="Delete transaction" variant="danger" fullWidth onPress={() => void removeTransaction()} />
+          </View>
         </View>
-      </ScrollView>
+      </View>
 
       <PickerSheet
         visible={tagPickerOpen}
         onClose={() => setTagPickerOpen(false)}
         title="Tags"
+        selectedIds={detail.tagIds}
         items={tags.map((tag) => ({ id: tag.id, label: tag.name, icon: 'pricetag-outline' as IconName, color: tag.color }))}
         createLabel="New tag"
         onCreate={async () => {
@@ -338,6 +496,6 @@ export default function TransactionDetailScreen() {
           await query.refresh();
         }}
       />
-    </View>
+    </ScrollScreen>
   );
 }

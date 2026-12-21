@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, KeyValueRow, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { Divider, KeyValueRow, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { MetricPanel, PrivacyBoundary, Section } from '@/components/ui/primitives';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { LoadingBlock } from '@/components/ui/feedback';
+import { ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
 import { FlowBars } from '@/components/charts';
 import { ForecastCard } from '@/components/ForecastCard';
 import { PeriodChips } from '@/components/PeriodPicker';
@@ -13,11 +15,17 @@ import { useMoney } from '@/hooks/useMoney';
 import { useSettingsStore } from '@/stores/settings.store';
 import { getCashFlowReport, getForecast } from '@/services/reports.service';
 import { getCategoryBreakdown } from '@/services/analytics.service';
-import { getPeriodRange, type PeriodPreset } from '@/utils/date';
+import { formatDayMonth, getPeriodRange, type PeriodPreset } from '@/utils/date';
 
-/** Cash flow statement — income, spending, investments, debt, net cash change. */
+/**
+ * Cash flow statement — Analysis template (DESIGN.md §06/§08):
+ * period → focal net cash change → comparison/statement rows → forecast →
+ * money-flow evidence. Transfers between own spendable accounts are excluded.
+ */
 export default function CashFlowReportScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
   const [period, setPeriod] = useState<PeriodPreset>('thisMonth');
@@ -34,80 +42,119 @@ export default function CashFlowReportScreen() {
   const report = query.data?.report;
   const forecast = forecastQuery.data;
 
+  const answer = report
+    ? money.hidden
+      ? 'Amounts hidden while privacy mode is on.'
+      : report.netCashChange > 0
+        ? 'Income and inflows covered every outflow, leaving money in your spendable accounts.'
+        : report.netCashChange < 0
+          ? 'Outflows exceeded income, so spendable cash fell over this period.'
+          : 'Income and outflows balanced over this period.'
+    : '';
+
   return (
     <ScrollScreen>
       <ScreenHeader title="Cash flow" subtitle="Where money actually went" />
 
-      <PeriodChips value={period} onChange={setPeriod} options={['thisMonth', 'lastMonth', '30d', '3m', '6m', '1y']} style={{ marginBottom: theme.spacing.lg }} />
+      <PeriodChips
+        value={period}
+        onChange={setPeriod}
+        options={['thisMonth', 'lastMonth', '30d', '3m', '6m', '1y']}
+        style={{ marginBottom: d.space.block }}
+      />
 
-      {query.loading || !report ? (
+      {query.error && !report ? (
+        <ErrorBlock message={query.error.message} onRetry={query.refresh} />
+      ) : query.loading || !report ? (
         <LoadingBlock label="Building the statement…" />
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          <Card>
-            <AppText variant="label" tone="muted">
-              NET CASH CHANGE
-            </AppText>
-            <AppText variant="numericLarge" style={{ marginTop: 6 }} tone={report.netCashChange >= 0 ? 'positive' : 'negative'}>
-              {money.format(report.netCashChange, { sign: 'always' })}
-            </AppText>
-            <AppText variant="caption" tone="muted" style={{ marginTop: 4 }}>
-              What's left in your spendable accounts after everything below.
-            </AppText>
-          </Card>
+        <View style={{ gap: layout.sectionGap }}>
+          <MetricPanel
+            variant="focal"
+            label="Net cash change"
+            value={<MoneyText amount={report.netCashChange} variant="display" tone="neutral" style={{ color: d.color.onFocal }} />}
+            qualifier={`${range.label} · ${formatDayMonth(range.start)} – ${formatDayMonth(range.end)}`}
+            supporting={
+              <AppText variant="body" style={{ color: d.color.onFocal }}>
+                {answer}
+              </AppText>
+            }
+          />
 
-          <Card>
-            <AppText variant="label" tone="muted">
-              STATEMENT
-            </AppText>
-            <View style={{ marginTop: theme.spacing.sm }}>
-              <KeyValueRow label="Income" value={<MoneyText amount={report.income} variant="numericBody" tone="positive" />} />
-              <KeyValueRow label="Spending (net of refunds)" value={<MoneyText amount={-report.expenses} variant="numericBody" tone="negative" />} />
+          <Section title="Statement">
+            <View>
+              <KeyValueRow label="Income" value={<MoneyText amount={report.income} variant="money" tone="positive" />} />
+              <Divider />
+              <KeyValueRow label="Spending (net of refunds)" value={<MoneyText amount={-report.expenses} variant="money" tone="negative" />} />
               {report.refunds > 0 ? (
-                <KeyValueRow label="  of which refunded" value={<MoneyText amount={report.refunds} variant="numericCaption" tone="muted" />} />
+                <>
+                  <Divider />
+                  <KeyValueRow label="Of which refunded" value={<MoneyText amount={report.refunds} variant="money" tone="muted" />} />
+                </>
               ) : null}
-              <KeyValueRow label="Investments" value={<MoneyText amount={-report.investments} variant="numericBody" tone="muted" />} />
+              <Divider />
+              <KeyValueRow label="Investments" value={<MoneyText amount={-report.investments} variant="money" tone="muted" />} />
               {report.cardAndLoanPayments > 0 ? (
-                <KeyValueRow label="Card & loan payments" value={<MoneyText amount={-report.cardAndLoanPayments} variant="numericBody" tone="muted" />} />
+                <>
+                  <Divider />
+                  <KeyValueRow
+                    label="Card & loan payments"
+                    value={<MoneyText amount={-report.cardAndLoanPayments} variant="money" tone="muted" />}
+                  />
+                </>
               ) : null}
               {report.insurance > 0 ? (
-                <KeyValueRow label="Insurance premiums" value={<MoneyText amount={-report.insurance} variant="numericBody" tone="muted" />} />
+                <>
+                  <Divider />
+                  <KeyValueRow label="Insurance premiums" value={<MoneyText amount={-report.insurance} variant="money" tone="muted" />} />
+                </>
               ) : null}
               {report.savingsTransfers > 0 ? (
-                <KeyValueRow label="Savings transfers" value={<MoneyText amount={-report.savingsTransfers} variant="numericBody" tone="muted" />} />
+                <>
+                  <Divider />
+                  <KeyValueRow label="Savings transfers" value={<MoneyText amount={-report.savingsTransfers} variant="money" tone="muted" />} />
+                </>
               ) : null}
               {report.lentOut > 0 ? (
-                <KeyValueRow label="Lent to others" value={<MoneyText amount={-report.lentOut} variant="numericBody" tone="muted" />} />
+                <>
+                  <Divider />
+                  <KeyValueRow label="Lent to others" value={<MoneyText amount={-report.lentOut} variant="money" tone="muted" />} />
+                </>
               ) : null}
               {report.borrowedIn > 0 ? (
-                <KeyValueRow label="Borrowed" value={<MoneyText amount={report.borrowedIn} variant="numericBody" tone="muted" />} />
+                <>
+                  <Divider />
+                  <KeyValueRow label="Borrowed" value={<MoneyText amount={report.borrowedIn} variant="money" tone="muted" />} />
+                </>
               ) : null}
               {report.debtCollected > 0 ? (
-                <KeyValueRow label="Repayments received" value={<MoneyText amount={report.debtCollected} variant="numericBody" tone="muted" />} />
+                <>
+                  <Divider />
+                  <KeyValueRow label="Repayments received" value={<MoneyText amount={report.debtCollected} variant="money" tone="muted" />} />
+                </>
               ) : null}
               {report.debtRepaid > 0 ? (
-                <KeyValueRow label="Repayments made" value={<MoneyText amount={-report.debtRepaid} variant="numericBody" tone="muted" />} />
+                <>
+                  <Divider />
+                  <KeyValueRow label="Repayments made" value={<MoneyText amount={-report.debtRepaid} variant="money" tone="muted" />} />
+                </>
               ) : null}
+              <Divider />
+              <KeyValueRow
+                label="Net cash change"
+                value={<MoneyText amount={report.netCashChange} variant="money" tone="positive-negative" showSign />}
+              />
             </View>
-            <View style={{ marginTop: theme.spacing.md, paddingTop: theme.spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }}>
-              <Row justify="space-between">
-                <AppText variant="bodyMedium">Net cash change</AppText>
-                <MoneyText amount={report.netCashChange} variant="numericBody" tone="positive-negative" showSign />
-              </Row>
-            </View>
-            <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               Transfers between your own spendable accounts never appear here — moving money is not spending.
             </AppText>
-          </Card>
+          </Section>
 
           {forecast ? <ForecastCard forecast={forecast} /> : null}
 
           {query.data && query.data.categories.rows.length > 0 ? (
-            <Card>
-              <AppText variant="label" tone="muted">
-                MONEY FLOW
-              </AppText>
-              <View style={{ marginTop: theme.spacing.md }}>
+            <Section title="Money flow">
+              <PrivacyBoundary fallback={<AppText variant="meta" style={{ color: d.color.mutedInk }}>Amounts hidden</AppText>}>
                 <FlowBars
                   totalLabel="Outflow by category"
                   totalValue={query.data.categories.total}
@@ -118,8 +165,8 @@ export default function CashFlowReportScreen() {
                     color: row.color,
                   }))}
                 />
-              </View>
-            </Card>
+              </PrivacyBoundary>
+            </Section>
           ) : null}
         </View>
       )}

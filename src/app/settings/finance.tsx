@@ -1,37 +1,96 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View } from 'react-native';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { ListGroup, Row, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
+import { ListGroup, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
-import { Chip } from '@/components/ui/controls';
-import { Field } from '@/components/ui/sheets';
+import { Chip, LinkRow, SegmentedControl, SettingSwitch } from '@/components/ui/controls';
+import { Field, PickerSheet, type PickerItem } from '@/components/ui/sheets';
 import { useQuery } from '@/hooks/useQuery';
 import { useSettingsStore } from '@/stores/settings.store';
 import { listAccounts } from '@/services/accounts.service';
 import { buildCategoryTree, listCategories } from '@/services/categories.service';
 import { CURRENCIES, type CurrencyCode } from '@/utils/money';
 
+const NONE_ID = '__none';
+
+function ControlBlock({
+  label,
+  helper,
+  children,
+}: {
+  label?: string;
+  helper?: string;
+  children: React.ReactNode;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+      {label ? (
+        <AppText variant="action" style={{ color: d.color.ink }}>
+          {label}
+        </AppText>
+      ) : null}
+      {children}
+      {helper ? (
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {helper}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Finance preferences — Preferences template (DESIGN.md §06/§08): plain
+ * grouped rows with the current value on the trailing edge where a picker is
+ * used, and controls directly under their section label.
+ */
 export default function FinanceSettings() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const general = useSettingsStore((state) => state.general);
   const finance = useSettingsStore((state) => state.finance);
   const updateGeneral = useSettingsStore((state) => state.update);
   const updateFinance = useSettingsStore((state) => state.update);
+  const [picker, setPicker] = useState<'account' | 'category' | null>(null);
 
   const accounts = useQuery(() => listAccounts(), []);
   const categories = useQuery(() => listCategories(), []);
 
   const monthStartOptions = [1, 5, 10, 15, 20, 25];
+  const accountList = accounts.data ?? [];
+  const categoryRoots = buildCategoryTree(categories.data ?? []);
+  const selectedAccount = accountList.find((account) => account.id === finance.defaultAccountId);
+  const selectedCategory = categoryRoots.find((category) => category.id === finance.defaultCategoryId);
+
+  const accountItems: PickerItem[] = [
+    { id: NONE_ID, label: 'None' },
+    ...accountList.map((account) => ({ id: account.id, label: account.name })),
+  ];
+  const categoryItems: PickerItem[] = [
+    { id: NONE_ID, label: 'None' },
+    ...categoryRoots.map((category) => ({ id: category.id, label: category.name })),
+  ];
+
+  const handlePick = (item: PickerItem) => {
+    const value = item.id === NONE_ID ? null : item.id;
+    if (picker === 'account') updateFinance('finance', { defaultAccountId: value });
+    if (picker === 'category') updateFinance('finance', { defaultCategoryId: value });
+    setPicker(null);
+  };
 
   return (
     <ScrollScreen>
       <ScreenHeader title="Finance" />
 
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: layout.sectionGap }}>
         <ListGroup title="Currency">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row gap="sm" wrap>
+          <ControlBlock helper="Amounts are stored as integers in the smallest unit, so switching currencies never re-rounds your data.">
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               {(Object.keys(CURRENCIES) as CurrencyCode[]).map((code) => (
                 <Chip
                   key={code}
@@ -45,16 +104,13 @@ export default function FinanceSettings() {
                   }
                 />
               ))}
-            </Row>
-            <AppText variant="caption" tone="muted">
-              Amounts are stored as integers in the smallest unit, so switching currencies never re-rounds your data.
-            </AppText>
-          </View>
+            </View>
+          </ControlBlock>
         </ListGroup>
 
         <ListGroup title="Number format">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row gap="sm">
+          <ControlBlock label="Grouping">
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               <Chip
                 label="Indian (₹1,23,456)"
                 selected={general.numberGrouping === 'indian'}
@@ -65,8 +121,10 @@ export default function FinanceSettings() {
                 selected={general.numberGrouping === 'western'}
                 onPress={() => updateGeneral('general', { numberGrouping: 'western' })}
               />
-            </Row>
-            <Row gap="sm">
+            </View>
+          </ControlBlock>
+          <ControlBlock label="Decimals">
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               <Chip
                 label="Hide .00"
                 selected={!general.showDecimals}
@@ -77,13 +135,13 @@ export default function FinanceSettings() {
                 selected={general.showDecimals}
                 onPress={() => updateGeneral('general', { showDecimals: true })}
               />
-            </Row>
-          </View>
+            </View>
+          </ControlBlock>
         </ListGroup>
 
         <ListGroup title="Month start day">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row gap="sm" wrap>
+          <ControlBlock helper="Analytics, budgets and “this month” all start on this day — useful if your salary lands mid-month.">
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               {monthStartOptions.map((day) => (
                 <Chip
                   key={day}
@@ -92,94 +150,75 @@ export default function FinanceSettings() {
                   onPress={() => updateGeneral('general', { monthStartDay: day })}
                 />
               ))}
-            </Row>
-            <AppText variant="caption" tone="muted">
-              Analytics, budgets and “this month” all start on this day — useful if your salary lands mid-month.
-            </AppText>
-          </View>
+            </View>
+          </ControlBlock>
         </ListGroup>
 
         <ListGroup title="Defaults for new transactions">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <AppText variant="captionMedium" tone="secondary">
-              Transaction type
-            </AppText>
-            <Row gap="sm">
-              <Chip label="Expense" selected={finance.defaultTransactionType === 'expense'} onPress={() => updateFinance('finance', { defaultTransactionType: 'expense' })} />
-              <Chip label="Income" selected={finance.defaultTransactionType === 'income'} onPress={() => updateFinance('finance', { defaultTransactionType: 'income' })} />
-              <Chip label="Transfer" selected={finance.defaultTransactionType === 'transfer'} onPress={() => updateFinance('finance', { defaultTransactionType: 'transfer' })} />
-            </Row>
-
-            <AppText variant="captionMedium" tone="secondary" style={{ marginTop: theme.spacing.sm }}>
-              Default account
-            </AppText>
-            <Row gap="sm" wrap>
-              <Chip label="None" selected={!finance.defaultAccountId} onPress={() => updateFinance('finance', { defaultAccountId: null })} />
-              {(accounts.data ?? []).map((account) => (
-                <Chip
-                  key={account.id}
-                  label={account.name}
-                  selected={finance.defaultAccountId === account.id}
-                  onPress={() => updateFinance('finance', { defaultAccountId: account.id })}
-                />
-              ))}
-            </Row>
-
-            <AppText variant="captionMedium" tone="secondary" style={{ marginTop: theme.spacing.sm }}>
-              Default category
-            </AppText>
-            <Row gap="sm" wrap>
-              <Chip label="None" selected={!finance.defaultCategoryId} onPress={() => updateFinance('finance', { defaultCategoryId: null })} />
-              {buildCategoryTree(categories.data ?? []).map((parent) => (
-                <Chip
-                  key={parent.id}
-                  label={parent.name}
-                  selected={finance.defaultCategoryId === parent.id}
-                  onPress={() => updateFinance('finance', { defaultCategoryId: parent.id })}
-                />
-              ))}
-            </Row>
-          </View>
+          <ControlBlock label="Transaction type">
+            <SegmentedControl
+              options={[
+                { value: 'expense' as const, label: 'Expense' },
+                { value: 'income' as const, label: 'Income' },
+                { value: 'transfer' as const, label: 'Transfer' },
+              ]}
+              value={finance.defaultTransactionType}
+              onChange={(value) => updateFinance('finance', { defaultTransactionType: value })}
+            />
+          </ControlBlock>
+          <LinkRow
+            title="Default account"
+            value={selectedAccount?.name ?? 'None'}
+            onPress={() => setPicker('account')}
+          />
+          <LinkRow
+            title="Default category"
+            value={selectedCategory?.name ?? 'None'}
+            onPress={() => setPicker('category')}
+          />
         </ListGroup>
 
         <ListGroup title="Spending rules">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row gap="sm" wrap>
-              <Chip
-                label="Transfers are not spending"
-                selected={finance.excludeTransfersFromSpending}
-                onPress={() => updateFinance('finance', { excludeTransfersFromSpending: !finance.excludeTransfersFromSpending })}
-              />
-            </Row>
-            <AppText variant="caption" tone="muted">
-              Keep this on. Moving money between your own accounts (including credit-card bill payments) should never be counted as spending.
-            </AppText>
-            <Row gap="sm" wrap>
-              <Chip
-                label="Auto-post recurring payments"
-                selected={finance.autoPostRecurring}
-                onPress={() => updateFinance('finance', { autoPostRecurring: !finance.autoPostRecurring })}
-              />
-            </Row>
-            <AppText variant="caption" tone="muted">
-              When off, due recurring items wait in Upcoming for you to confirm instead of posting automatically.
-            </AppText>
-          </View>
+          <SettingSwitch
+            title="Transfers are not spending"
+            subtitle="Keep this on. Moving money between your own accounts (including credit-card bill payments) should never be counted as spending."
+            value={finance.excludeTransfersFromSpending}
+            onValueChange={(value) => updateFinance('finance', { excludeTransfersFromSpending: value })}
+          />
+          <SettingSwitch
+            title="Auto-post recurring payments"
+            subtitle="When off, due recurring items wait in Upcoming for you to confirm instead of posting automatically."
+            value={finance.autoPostRecurring}
+            onValueChange={(value) => updateFinance('finance', { autoPostRecurring: value })}
+          />
         </ListGroup>
 
-        <ListGroup title="Month start">
-          <View style={{ padding: theme.spacing.lg }}>
+        <ListGroup title="Greeting">
+          <ControlBlock>
             <Field
               label="Your name (greeting)"
               value={general.userName}
               onChangeText={(value) => updateGeneral('general', { userName: value })}
               placeholder="Optional"
             />
-          </View>
+          </ControlBlock>
         </ListGroup>
       </View>
+
+      <PickerSheet
+        visible={picker !== null}
+        onClose={() => setPicker(null)}
+        title={picker === 'category' ? 'Default category' : 'Default account'}
+        items={picker === 'category' ? categoryItems : accountItems}
+        selectedId={
+          picker === 'category'
+            ? finance.defaultCategoryId ?? NONE_ID
+            : finance.defaultAccountId ?? NONE_ID
+        }
+        onSelect={handlePick}
+        emptyTitle="Nothing here yet"
+        emptyMessage={picker === 'category' ? 'Add a category first.' : 'Add an account first.'}
+      />
     </ScrollScreen>
   );
 }
-
-export const SettingsScreenStyles = { hidden: { display: 'none' } } as const;

@@ -75,13 +75,17 @@ for (let attempt = 0; attempt < 60; attempt++) {
   await sleep(500);
 }
 
-// 1. Enable the lock via the switch.
-const toggled = await page.evaluate(() => {
-  const target = document.querySelector('input[role="switch"]');
-  if (!target) return false;
-  target.click();
-  return true;
-});
+// 1. Enable the lock via the switch row (SettingSwitch is a pressable role="switch").
+const clickSwitch = (label) =>
+  page.evaluate((needle) => {
+    const target = Array.from(document.querySelectorAll('[role="switch"], input[role="switch"]')).find((node) =>
+      (node.textContent || node.getAttribute('aria-label') || '').includes(needle),
+    );
+    if (!target) return false;
+    target.click();
+    return true;
+  }, label);
+const toggled = await clickSwitch('Require unlock');
 check('app-lock switch present and toggled', toggled);
 await sleep(600);
 check('PIN setup sheet opened', (await text()).includes('Choose a 4-digit PIN'));
@@ -117,10 +121,7 @@ await clickText('Lock now');
 await sleep(500);
 await pressPin('1234');
 await sleep(600);
-await page.evaluate(() => {
-  const target = document.querySelector('input[role="switch"]');
-  target?.click();
-});
+await clickSwitch('Require unlock');
 await sleep(600);
 const afterDisable = await text();
 check('lock disabled clears the PIN', afterDisable.includes('Require unlock') && !afterDisable.includes('PIN set'));

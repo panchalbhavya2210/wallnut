@@ -3,13 +3,14 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useTheme } from '@/theme/theme';
-import { LinearGradient } from 'expo-linear-gradient';
 import { AppText, MoneyText } from './ui/text';
 import { Card, IconName, Row } from './ui/layout';
-import { ProgressBar } from './ui/controls';
+import { Button, ProgressBar } from './ui/controls';
+import { BottomSheet } from './ui/sheets';
+import { MetricPanel } from './ui/primitives';
 import { EmptyState, LoadingBlock } from './ui/feedback';
 import { BarChart, FlowBars, LineChart, MiniLineChart } from './charts';
-import { AnimatedMoney, Gauge } from './Gauge';
+import { Gauge } from './Gauge';
 import { PeriodPill } from './PeriodPicker';
 import { useChartColors } from '@/hooks/useChartColors';
 import { useChartSettings } from '@/hooks/useChartSettings';
@@ -66,6 +67,8 @@ export interface WidgetProps {
   config: WidgetConfig;
   onNavigate: (href: string) => void;
   editing?: boolean;
+  /** Only the first visible eligible large summary gets focal styling. */
+  focal?: boolean;
 }
 
 export interface WidgetDefinition {
@@ -87,7 +90,6 @@ export function WidgetCard({
   onAction,
   children,
   onPress,
-  bare,
   right,
 }: {
   title?: string;
@@ -96,45 +98,47 @@ export function WidgetCard({
   onAction?: () => void;
   children: React.ReactNode;
   onPress?: () => void;
-  /** Gradient hero variant used for the balance card. */
+  /** @deprecated focal styling lives in MetricPanel; cards never use gradients. */
   bare?: boolean;
   /** Extra header content (period pill, toggles). */
   right?: React.ReactNode;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const header = title ? (
     <View
       style={{
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginBottom: theme.spacing.md,
-        gap: theme.spacing.sm,
+        marginBottom: d.space.item,
+        gap: d.space.related,
       }}>
-      <View style={{ flex: 1, gap: 2 }}>
-        <AppText variant={bare ? 'titleMedium' : 'titleSmall'} style={bare ? { color: 'rgba(255, 255, 255, 0.92)' } : undefined}>
+      <View style={{ flex: 1, gap: d.space.micro }}>
+        <AppText variant="section" style={{ color: d.color.ink }}>
           {title}
         </AppText>
         {subtitle ? (
-          <AppText variant="bodySmall" tone={bare ? undefined : 'muted'} style={bare ? { color: 'rgba(255, 255, 255, 0.72)' } : undefined}>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             {subtitle}
           </AppText>
         ) : null}
       </View>
       {right}
       {actionLabel && onAction ? (
-        <Pressable onPress={onAction} hitSlop={10}>
-          <AppText
-            variant="labelLarge"
-            tone={bare ? undefined : 'accent'}
-            style={bare ? { color: '#FFFFFF' } : undefined}>
+        <Pressable
+          onPress={onAction}
+          accessibilityRole="button"
+          accessibilityLabel={actionLabel}
+          style={{ minHeight: d.size.touchTarget, justifyContent: 'center' }}>
+          <AppText variant="action" style={{ color: d.color.primary }}>
             {actionLabel}
           </AppText>
         </Pressable>
       ) : null}
     </View>
   ) : right ? (
-    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: theme.spacing.sm }}>{right}</View>
+    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: d.space.related }}>{right}</View>
   ) : null;
 
   const body = (
@@ -142,25 +146,6 @@ export function WidgetCard({
       {children}
     </Pressable>
   );
-
-  if (bare) {
-    // Deep botanical hero: white type on a dark tonal gradient, with the
-    // chart's own white line so the card reads as one surface.
-    return (
-      <LinearGradient
-        colors={theme.heroGradient}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={{
-          padding: theme.spacing.lg,
-          borderRadius: theme.m3.shape.extraLarge,
-          overflow: 'hidden',
-        }}>
-        {header}
-        {body}
-      </LinearGradient>
-    );
-  }
 
   return (
     <Card style={{ gap: 0 }}>
@@ -172,10 +157,11 @@ export function WidgetCard({
 
 function WidgetEmpty({ message, icon }: { message: string; icon?: IconName }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={{ paddingVertical: theme.spacing.xl, alignItems: 'center', gap: theme.spacing.sm }}>
-      <Ionicons name={icon ?? 'analytics-outline'} size={22} color={theme.colors.muted} />
-      <AppText variant="bodySmall" tone="muted" style={{ textAlign: 'center', maxWidth: 240 }}>
+    <View style={{ paddingVertical: d.space.section, alignItems: 'center', gap: d.space.related }}>
+      <Ionicons name={icon ?? 'analytics-outline'} size={d.size.iconRow} color={d.color.mutedInk} />
+      <AppText variant="meta" style={{ textAlign: 'center', maxWidth: 240, color: d.color.mutedInk }}>
         {message}
       </AppText>
     </View>
@@ -199,13 +185,13 @@ function useRange(config: WidgetConfig) {
 
 /* ------------------------------- Money widgets ------------------------------ */
 
-const NetWorthWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const NetWorthWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate, focal }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
   const defaultPeriod = useSettingsStore((state) => state.dashboard.defaultPeriod);
   const updateSettings = useSettingsStore((state) => state.update);
-  const hideAmounts = useSettingsStore((state) => state.security.hideAmounts);
   const scopeAccountId = config.accountIds?.[0] ?? null;
   const period: PeriodPreset = config.period ?? defaultPeriod;
   const range = React.useMemo(() => getPeriodRange(period, { monthStartDay }), [period, monthStartDay]);
@@ -229,7 +215,6 @@ const NetWorthWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   const periodControl = (
     <PeriodPill
       value={period}
-      appearance="onDark"
       monthStartDay={monthStartDay}
       onChange={(next) => updateSettings('dashboard', { defaultPeriod: next })}
     />
@@ -237,7 +222,7 @@ const NetWorthWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
 
   if (loading || !data) {
     return (
-      <WidgetCard bare title={scopeAccountId ? 'Account balance' : 'Net Worth'} right={periodControl}>
+      <WidgetCard title={scopeAccountId ? 'Account balance' : 'Net Worth'} right={periodControl}>
         <WidgetLoading />
       </WidgetCard>
     );
@@ -251,55 +236,39 @@ const NetWorthWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   const changePercent = opening !== 0 ? (change / Math.abs(opening)) * 100 : null;
   const trendLabel =
     period === 'thisMonth' || period === 'lastMonth' ? 'vs last month' : period === 'thisYear' ? 'this year' : `vs ${trend[0]?.label ?? 'period start'}`;
+  const deltaText = `${change >= 0 ? '+' : '−'}${money.format(Math.abs(change), { compact: true })}${
+    changePercent !== null ? ` (${Math.abs(changePercent).toFixed(1)}%)` : ''
+  } ${trendLabel}`;
+  const title = scoped ? (scoped.account?.name ?? 'Account') : 'Net worth';
+  const assetsText = scoped
+    ? `${scoped.account?.type?.replace('_', ' ') ?? 'Account'}${trend.length > 1 ? ` · ${trend[0]?.label ?? ''} – ${trend[trend.length - 1]?.label ?? ''}` : ''}`
+    : `Assets ${money.format(data.summary?.assetsTotal ?? 0, { compact: true })} · Liabilities ${money.format(Math.abs(data.summary?.liabilitiesTotal ?? 0), { compact: true })}`;
+  const openAccounts = () => onNavigate(scoped?.account ? `/account/${scoped.account.id}` : '/accounts');
+
+  if (focal) {
+    return (
+      <MetricPanel
+        variant="focal"
+        label={title}
+        value={<AppText variant="display" style={{ color: d.color.onFocal }}>{money.format(balance)}</AppText>}
+        qualifier={deltaText}
+        supporting={<AppText variant="body" style={{ color: d.color.onFocal }}>{assetsText}</AppText>}
+        linkLabel="View accounts"
+        onLink={openAccounts}
+        testID="net-worth-focal"
+      />
+    );
+  }
 
   return (
-    <WidgetCard
-      bare
-      title={scoped ? (scoped.account?.name ?? 'Account') : 'Net Worth'}
-      right={periodControl}
-      onPress={() => onNavigate(scoped?.account ? `/account/${scoped.account.id}` : '/accounts')}>
-      <View style={{ gap: theme.spacing.sm }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-          <AnimatedMoney amount={balance} variant="numericLarge" tone="neutral" style={{ color: '#FFFFFF' }} />
-          <Pressable
-            onPress={() => updateSettings('security', { hideAmounts: !hideAmounts })}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={hideAmounts ? 'Show amounts' : 'Hide amounts'}
-            style={{ marginTop: 6 }}>
-            <Ionicons
-              name={hideAmounts ? 'eye-off-outline' : 'eye-outline'}
-              size={19}
-              color="rgba(255, 255, 255, 0.85)"
-            />
-          </Pressable>
-        </View>
-
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 3,
-              paddingHorizontal: 8,
-              height: 22,
-              borderRadius: theme.radius.full,
-              backgroundColor: 'rgba(255, 255, 255, 0.18)',
-            }}>
-            <Ionicons name={change >= 0 ? 'arrow-up' : 'arrow-down'} size={11} color="#FFFFFF" />
-            <AppText variant="numericCaption" style={{ color: '#FFFFFF' }}>
-              {changePercent !== null ? `${Math.abs(changePercent).toFixed(1)}%` : money.format(Math.abs(change), { compact: true })}
-            </AppText>
-          </View>
-          <AppText variant="caption" style={{ color: 'rgba(255, 255, 255, 0.85)' }}>
-            {trendLabel}
-          </AppText>
-        </View>
-
-        {/* The hero keeps its trend: a quiet line anchored to the same period as
-            the number above. It is one small SVG, not a full chart card. */}
-        {trend.length > 1 ? (
-          <View style={{ marginTop: theme.spacing.sm, marginHorizontal: -2 }} accessible accessibilityLabel="Balance trend for the selected period">
+    <WidgetCard title={title} right={periodControl} onPress={openAccounts}>
+      <View style={{ gap: d.space.related }}>
+        <MoneyText amount={balance} variant="metric" tone="neutral" showSign={false} />
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {deltaText}
+        </AppText>
+        {widget.height === 'tall' && trend.length > 1 ? (
+          <View style={{ marginTop: d.space.tight }} accessible accessibilityLabel="Balance trend for the selected period">
             <MiniLineChart
               points={trend.map((point) => ({
                 key: point.key,
@@ -308,44 +277,38 @@ const NetWorthWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
                 value: point.value,
               }))}
               height={62}
-              color="#FFFFFF"
-              onDark
+              color={theme.chart.series[0]}
             />
           </View>
         ) : null}
-
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: theme.spacing.sm }}>
-          {scoped ? (
-            <>
-              <AppText variant="caption" style={{ color: 'rgba(255, 255, 255, 0.8)' }}>
-                {scoped.account?.type?.replace('_', ' ') ?? 'Account'}
-              </AppText>
-              <AppText variant="caption" style={{ color: 'rgba(255, 255, 255, 0.8)' }}>
-                Tap for details
-              </AppText>
-            </>
-          ) : (
-            <>
-              <AppText variant="caption" style={{ color: 'rgba(255, 255, 255, 0.8)' }}>
-                Assets {money.format(data.summary?.assetsTotal ?? 0, { compact: true })}
-              </AppText>
-              <AppText variant="caption" style={{ color: 'rgba(255, 255, 255, 0.8)' }}>
-                Liabilities {money.format(Math.abs(data.summary?.liabilitiesTotal ?? 0), { compact: true })}
-              </AppText>
-            </>
-          )}
-        </View>
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {assetsText}
+        </AppText>
       </View>
     </WidgetCard>
   );
 };
 
-const SafeToSpendWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
+const SafeToSpendWidget: React.FC<WidgetProps> = ({ config, onNavigate, focal }) => {
+  const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
+  const scopedAccountId = config.accountIds?.[0] ?? null;
   const { data, loading } = useQuery(() => getSafeToSpend(monthStartDay), [monthStartDay]);
-  if (loading || !data) return <WidgetCard title="Safe to spend"><WidgetLoading /></WidgetCard>;
+  const [calcOpen, setCalcOpen] = React.useState(false);
+  if (loading || !data) {
+    return (
+      <WidgetCard title="Safe to spend">
+        <WidgetLoading />
+      </WidgetCard>
+    );
+  }
 
+  const boundary =
+    data.nextIncomeDate && data.nextIncomeLabel
+      ? `Until ${data.nextIncomeLabel} · ${formatDayMonth(new Date(data.nextIncomeDate))}`
+      : `For the next ${data.days} days`;
   const rows = [
     { label: 'Available cash', amount: data.available, negative: false },
     { label: 'Upcoming bills', amount: data.upcomingBills, negative: true },
@@ -353,35 +316,107 @@ const SafeToSpendWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
     { label: 'Budget commitments', amount: data.budgetCommitments, negative: true },
   ].filter((row) => row.amount > 0 || !row.negative);
 
-  return (
-    <WidgetCard
-      title="Safe to spend"
-      subtitle={
-        data.nextIncomeDate && data.nextIncomeLabel
-          ? `Until ${data.nextIncomeLabel} · ${formatDayMonth(new Date(data.nextIncomeDate))}`
-          : `For the next ${data.days} days`
-      }
-      onPress={() => onNavigate('/budgets')}>
-      <AppText variant="numericMedium" tone={data.safe > 0 ? 'positive' : 'negative'}>
-        {money.format(data.safe)}
-      </AppText>
-      <View style={{ gap: 7, marginTop: 12 }}>
-        {rows.map((row) => (
-          <Row key={row.label} justify="space-between">
-            <AppText variant="caption" tone="muted">
-              {row.label}
+  const calculationSheet = (
+    <BottomSheet visible={calcOpen} onClose={() => setCalcOpen(false)} title="Safe to spend calculation">
+      <View style={{ gap: d.space.section }}>
+        <View style={{ gap: d.space.micro }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            {scopedAccountId ? 'All accounts' : 'All accounts'}
+          </AppText>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            {scopedAccountId ? 'Commitments cannot honor single-account scope — showing All accounts.' : 'Every included account and commitment.'}
+          </AppText>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            {boundary}
+          </AppText>
+        </View>
+        <View>
+          {rows.map((row, index) => (
+            <Row
+              key={row.label}
+              justify="space-between"
+              style={{
+                minHeight: 48,
+                borderTopWidth: index === 0 ? 0 : 1,
+                borderTopColor: d.color.divider,
+              }}>
+              <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                {row.label}
+              </AppText>
+              <MoneyText
+                amount={row.negative ? -Math.abs(row.amount) : row.amount}
+                variant="money"
+                tone="neutral"
+                showSign={row.negative}
+              />
+            </Row>
+          ))}
+          <Row justify="space-between" style={{ minHeight: 56, borderTopWidth: 1, borderTopColor: d.color.outline }}>
+            <AppText variant="row" style={{ color: d.color.ink }}>
+              Safe to spend
             </AppText>
-            <AppText variant="numericCaption" tone={row.negative ? 'negative' : 'secondary'}>
-              {row.negative ? '− ' : ''}
-              {money.format(Math.abs(row.amount))}
-            </AppText>
+            <MoneyText amount={data.safe} variant="title" tone={data.safe < 0 ? 'negative' : 'neutral'} showSign={false} />
           </Row>
-        ))}
+          <Row justify="space-between" style={{ minHeight: 40 }}>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              Per day for {data.days} day{data.days === 1 ? '' : 's'}
+            </AppText>
+            <MoneyText amount={data.perDay} variant="money" tone="neutral" showSign={false} />
+          </Row>
+        </View>
+        <Button
+          label="Open budgets"
+          variant="secondary"
+          onPress={() => {
+            setCalcOpen(false);
+            onNavigate('/budgets');
+          }}
+        />
       </View>
-      <AppText variant="caption" tone="muted" style={{ marginTop: 10 }}>
-        ≈ {money.format(data.perDay)}/day for the next {data.days} day{data.days === 1 ? '' : 's'}
-      </AppText>
-    </WidgetCard>
+    </BottomSheet>
+  );
+
+  if (focal) {
+    return (
+      <>
+        <MetricPanel
+          variant="focal"
+          label={scopedAccountId ? 'Safe to spend · All accounts' : 'Safe to spend'}
+          value={<AppText variant="display" style={{ color: d.color.onFocal }}>{money.format(data.safe)}</AppText>}
+          qualifier={boundary}
+          supporting={
+            <View style={{ gap: d.space.tight }}>
+              <AppText variant="body" style={{ color: d.color.onFocal }}>
+                ≈ {money.format(data.perDay)} per day
+              </AppText>
+              {data.safe <= 0 ? (
+                <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                  Upcoming commitments cover your available cash for this period.
+                </AppText>
+              ) : null}
+            </View>
+          }
+          linkLabel="View calculation"
+          onLink={() => setCalcOpen(true)}
+          testID="safe-to-spend-focal"
+        />
+        {calculationSheet}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <WidgetCard title="Safe to spend" subtitle={boundary} actionLabel="View calculation" onAction={() => setCalcOpen(true)} onPress={() => setCalcOpen(true)}>
+        <View style={{ gap: d.space.related }}>
+          <MoneyText amount={data.safe} variant="metric" tone={data.safe < 0 ? 'negative' : 'neutral'} showSign={false} />
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            ≈ {money.format(data.perDay)} per day · {scopedAccountId ? 'All accounts' : 'All accounts'}
+          </AppText>
+        </View>
+      </WidgetCard>
+      {calculationSheet}
+    </>
   );
 };
 
@@ -405,49 +440,55 @@ const TotalBalanceWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => { 
 
 const QuickActionsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   const theme = useTheme();
-  const actions: { label: string; icon: IconName; href: string; filled?: boolean }[] = [
-    { label: 'Add expense', icon: 'add', href: '/transaction/new?type=expense', filled: true },
+  const d = theme.design;
+  const actions: { label: string; icon: IconName; href: string }[] = [
+    { label: 'Add expense', icon: 'add', href: '/transaction/new?type=expense' },
     { label: 'Add income', icon: 'arrow-down', href: '/transaction/new?type=income' },
     { label: 'Transfer', icon: 'swap-horizontal', href: '/transaction/new?type=transfer' },
     { label: 'Import', icon: 'cloud-upload-outline', href: '/data' },
   ];
   return (
-    <Card style={{ paddingVertical: theme.spacing.lg }}>
-      <View style={{ flexDirection: 'row' }}>
+    <Card style={{ paddingVertical: d.space.item }}>
+      <Row gap="sm" align="stretch">
         {actions.map((action) => (
           <Pressable
             key={action.label}
             onPress={() => onNavigate(action.href)}
             accessibilityRole="button"
             accessibilityLabel={action.label}
-            style={({ pressed }) => ({ flex: 1, alignItems: 'center', gap: theme.spacing.sm, opacity: pressed ? 0.7 : 1 })}>
+            android_ripple={{ color: d.color.ripple, borderless: true }}
+            style={({ pressed }) => ({
+              flex: 1,
+              minHeight: 72,
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: d.space.tight,
+              opacity: pressed ? 0.72 : 1,
+            })}>
             <View
               style={{
-                width: 48,
-                height: 48,
-                borderRadius: theme.m3.shape.large,
+                width: d.size.touchTarget,
+                height: d.size.touchTarget,
+                borderRadius: d.shape.input,
                 alignItems: 'center',
                 justifyContent: 'center',
-                backgroundColor: action.filled ? theme.m3.color.primary : theme.m3.color.secondaryContainer,
+                backgroundColor: d.color.mutedSurface,
               }}>
-              <Ionicons
-                name={action.icon}
-                size={22}
-                color={action.filled ? theme.m3.color.onPrimary : theme.m3.color.onSecondaryContainer}
-              />
+              <Ionicons name={action.icon} size={d.size.iconToolbar} color={d.color.ink} />
             </View>
-            <AppText variant="labelMedium" tone="secondary">
+            <AppText variant="action" style={{ color: d.color.ink }} numberOfLines={1}>
               {action.label}
             </AppText>
           </Pressable>
         ))}
-      </View>
+      </Row>
     </Card>
   );
 };
 
-const IncomeExpenseWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const IncomeExpenseWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const range = useRange(config);
   const { data, loading } = useQuery(
     async () => {
@@ -483,7 +524,7 @@ const IncomeExpenseWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
 
   return (
     <WidgetCard title="Cash flow" onPress={() => onNavigate('/reports/cashflow')}>
-      <View style={{ flexDirection: 'row', gap: theme.spacing.md }}>
+      <View style={{ flexDirection: 'row', gap: d.space.item }}>
         <FlowTile
           label="Income"
           amount={totals.income}
@@ -491,6 +532,7 @@ const IncomeExpenseWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
           icon="arrow-down"
           change={incomeChange}
           series={incomeSeries}
+          showBars={widget.height !== 'compact'}
         />
         <FlowTile
           label="Expenses"
@@ -500,27 +542,31 @@ const IncomeExpenseWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
           change={expenseChange}
           changeInverts
           series={expenseSeries}
+          showBars={widget.height !== 'compact'}
         />
       </View>
+      {widget.height !== 'compact' ? (
       <View
         style={{
           flexDirection: 'row',
           justifyContent: 'space-between',
-          marginTop: theme.spacing.md,
-          paddingTop: theme.spacing.md,
+          alignItems: 'center',
+          marginTop: d.space.item,
+          paddingTop: d.space.item,
           borderTopWidth: StyleSheet.hairlineWidth,
-          borderTopColor: theme.colors.border,
+          borderTopColor: d.color.divider,
         }}>
-        <AppText variant="caption" tone="muted">
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
           Saved
         </AppText>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-          <MoneyText amount={totals.savings} variant="numericCaption" tone="positive-negative" showSign />
-          <AppText variant="caption" tone="muted">
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
+          <MoneyText amount={totals.savings} variant="money" tone="positive-negative" showSign />
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             {formatPercent(totals.savingsRate, 0)} of income
           </AppText>
         </View>
       </View>
+      ) : null}
     </WidgetCard>
   );
 };
@@ -534,6 +580,7 @@ function FlowTile({
   change,
   changeInverts,
   series,
+  showBars = true,
 }: {
   label: string;
   amount: number;
@@ -542,9 +589,11 @@ function FlowTile({
   change: number | null;
   changeInverts?: boolean;
   series: number[];
+  showBars?: boolean;
 }) {
   const theme = useTheme();
-  const color = tone === 'positive' ? theme.colors.positive : theme.colors.negative;
+  const d = theme.design;
+  const color = tone === 'positive' ? d.color.income : d.color.expense;
   // More spending is not "good", so the expense pill flips its colour.
   const improving = change === null ? null : changeInverts ? change <= 0 : change >= 0;
   const changeTone = improving === null ? 'muted' : improving ? 'positive' : 'negative';
@@ -554,42 +603,42 @@ function FlowTile({
       style={{
         flex: 1,
         minWidth: 0,
-        gap: theme.spacing.sm,
-        padding: theme.spacing.md,
-        borderRadius: theme.m3.shape.large,
-        backgroundColor: tone === 'positive' ? theme.colors.positiveSoft : theme.colors.negativeSoft,
+        gap: d.space.related,
+        padding: d.space.item,
+        borderRadius: d.shape.input,
+        backgroundColor: tone === 'positive' ? d.color.incomeSoft : d.color.expenseSoft,
       }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
         <View
           style={{
             width: 32,
             height: 32,
-            borderRadius: theme.m3.shape.full,
+            borderRadius: d.shape.chip,
             alignItems: 'center',
             justifyContent: 'center',
             backgroundColor: color,
           }}>
-          <Ionicons name={icon} size={16} color={theme.mode === 'dark' ? theme.colors.textInverse : '#FFFFFF'} />
+          <Ionicons name={icon} size={d.size.iconInline} color={tone === 'positive' ? d.color.onIncome : d.color.onExpense} />
         </View>
-        <AppText variant="labelMedium" tone="secondary">
+        <AppText variant="action" style={{ color: d.color.ink }}>
           {label}
         </AppText>
       </View>
-      <MoneyText amount={amount} variant="numericBody" tone="neutral" absolute showSign={false} numberOfLines={1} />
-      <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 6 }}>
+      <MoneyText amount={amount} variant="money" tone="neutral" absolute showSign={false} numberOfLines={1} />
+      <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: d.space.related }}>
         {change !== null ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-            <Ionicons name={change >= 0 ? 'arrow-up' : 'arrow-down'} size={12} color={improving ? theme.colors.positive : theme.colors.negative} />
-            <AppText variant="labelSmall" tone={changeTone}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.micro }}>
+            <Ionicons name={change >= 0 ? 'arrow-up' : 'arrow-down'} size={12} color={improving ? d.color.income : d.color.expense} />
+            <AppText variant="meta" style={{ color: changeTone === 'positive' ? d.color.income : changeTone === 'negative' ? d.color.expense : d.color.mutedInk }}>
               {formatPercent(Math.abs(change), 1)}
             </AppText>
           </View>
         ) : (
-          <AppText variant="labelSmall" tone="muted">
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             new
           </AppText>
         )}
-        <MiniBars values={series} color={`${color}88`} />
+        {showBars ? <MiniBars values={series} color={`${color}88`} /> : null}
       </View>
     </View>
   );
@@ -643,8 +692,9 @@ const SpendingTotalWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   );
 };
 
-const SavingsRateWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const SavingsRateWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const range = useRange(config);
   const { data, loading } = useQuery(
@@ -654,23 +704,36 @@ const SavingsRateWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   if (loading || !data) return <WidgetCard title="Savings rate"><WidgetLoading /></WidgetCard>;
   const rate = data.totals.savingsRate;
   const tone = rate >= 20 ? 'positive' : rate >= 0 ? 'accent' : 'negative';
+  const caption = data.totals.income > 0 ? `${money.format(data.totals.savings, { compact: true })} kept` : 'No income';
+  if (widget.height === 'compact') {
+    return (
+      <WidgetCard title="Savings rate" onPress={() => onNavigate('/reports/monthly')}>
+        <AppText variant="metric" tone={tone === 'accent' ? 'primary' : (tone as 'positive' | 'negative')}>
+          {Math.round(rate)}%
+        </AppText>
+        <AppText variant="meta" tone="muted" style={{ marginTop: 4 }}>
+          {caption}
+        </AppText>
+      </WidgetCard>
+    );
+  }
   return (
     <WidgetCard title="Savings rate" onPress={() => onNavigate('/reports/monthly')}>
-      <View style={{ alignItems: 'center', gap: theme.spacing.sm }}>
+      <View style={{ alignItems: 'center', gap: d.space.related }}>
         <Gauge
           progress={rate}
           size={124}
           thickness={11}
           tone={tone as never}
           label={`${Math.round(rate)}%`}
-          caption={data.totals.income > 0 ? `${money.format(data.totals.savings, { compact: true })} kept` : 'No income'}
+          caption={caption}
         />
       </View>
     </WidgetCard>
   );
 };
 
-const SpendingPaceWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const SpendingPaceWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const money = useMoney();
   const range = useRange(config);
   const { data, loading } = useQuery(
@@ -691,19 +754,23 @@ const SpendingPaceWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
       <AppText variant="caption" tone="muted" style={{ marginTop: 6 }}>
         Day {data.daysElapsed} of {data.daysInPeriod} · previous {money.format(data.previousPerDay)}/day
       </AppText>
-      <AppText variant="bodySmall" tone={diff > 0 ? 'negative' : 'positive'} style={{ marginTop: 10 }}>
-        {diff >= 0
-          ? `You are spending ${money.format(Math.abs(diff))} more per day`
-          : `You are spending ${money.format(Math.abs(diff))} less per day`}
-      </AppText>
-      <AppText variant="caption" tone="muted" style={{ marginTop: 6 }}>
-        Projected month-end · {money.format(data.projectedTotal)}
-      </AppText>
+      {widget.height !== 'compact' ? (
+        <>
+          <AppText variant="bodySmall" tone={diff > 0 ? 'negative' : 'positive'} style={{ marginTop: 10 }}>
+            {diff >= 0
+              ? `You are spending ${money.format(Math.abs(diff))} more per day`
+              : `You are spending ${money.format(Math.abs(diff))} less per day`}
+          </AppText>
+          <AppText variant="caption" tone="muted" style={{ marginTop: 6 }}>
+            Projected month-end · {money.format(data.projectedTotal)}
+          </AppText>
+        </>
+      ) : null}
     </WidgetCard>
   );
 };
 
-const SpendingTrendWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const SpendingTrendWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const money = useMoney();
   const chartSettings = useChartSettings();
   const chartStyle = config.chart ?? chartSettings.trendStyle;
@@ -718,6 +785,15 @@ const SpendingTrendWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
     return (
       <WidgetCard title="Spending trend">
         <WidgetEmpty message="No spending data yet. Add a few transactions to see your trend." icon="trending-up-outline" />
+      </WidgetCard>
+    );
+  }
+  if (widget.height === 'compact') {
+    return (
+      <WidgetCard title="Spending trend" subtitle={`Average ${money.format(data.average)}`} onPress={() => onNavigate('/analytics')}>
+        <AppText variant="metric">
+          {money.format(data.average)}
+        </AppText>
       </WidgetCard>
     );
   }
@@ -742,8 +818,9 @@ const SpendingTrendWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   );
 };
 
-const CategoryBreakdownWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const CategoryBreakdownWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const chart = useChartColors();
   const range = useRange(config);
@@ -778,7 +855,7 @@ const CategoryBreakdownWidget: React.FC<WidgetProps> = ({ config, onNavigate }) 
             categoryId: null as string | null,
             name: `Others (${rest.length})`,
             icon: 'ellipsis-horizontal',
-            color: theme.colors.muted,
+            color: d.color.mutedInk,
             total: restTotal,
             share: data.total > 0 ? (restTotal / data.total) * 100 : 0,
           },
@@ -786,59 +863,62 @@ const CategoryBreakdownWidget: React.FC<WidgetProps> = ({ config, onNavigate }) 
       : []),
   ];
   const max = Math.max(...rows.map((row) => row.total), 1);
+  const visibleRows = rows.slice(0, widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 5);
 
   return (
     <WidgetCard title="Spending by category" actionLabel="View all" onAction={() => onNavigate('/analytics')}>
-      <View style={{ gap: theme.spacing.lg }}>
-        {rows.map((row) => (
+      <View style={{ gap: d.space.item }}>
+        {visibleRows.map((row) => (
           <Pressable
             key={row.categoryId ?? 'others'}
             onPress={() => (row.categoryId ? onNavigate(`/category/${row.categoryId}`) : onNavigate('/analytics'))}
             style={({ pressed }) => ({
               flexDirection: 'row',
               alignItems: 'center',
-              gap: theme.spacing.md,
+              gap: d.size.ledgerRowGap,
               opacity: pressed ? 0.75 : 1,
             })}>
             <View
               style={{
-                width: 36,
-                height: 36,
-                borderRadius: 18,
+                width: d.size.ledgerIcon,
+                height: d.size.ledgerIcon,
+                borderRadius: d.shape.categoryTile,
                 backgroundColor: `${row.color}22`,
                 alignItems: 'center',
                 justifyContent: 'center',
               }}>
-              <Ionicons name={row.icon as IconName} size={17} color={row.color} />
+              <Ionicons name={row.icon as IconName} size={d.size.iconRow} color={row.color} />
             </View>
-            <View style={{ flex: 1, gap: 6, minWidth: 0 }}>
-              <AppText variant="bodySmall" numberOfLines={1}>
+            <View style={{ flex: 1, gap: d.space.tight, minWidth: 0 }}>
+              <AppText variant="row" numberOfLines={1} style={{ color: d.color.ink }}>
                 {row.name}
               </AppText>
               <ProgressBar progress={(row.total / max) * 100} height={6} color={row.color} />
             </View>
-            <View style={{ alignItems: 'flex-end', gap: 2, minWidth: 74 }}>
-              <MoneyText amount={row.total} variant="numericCaption" tone="neutral" showSign={false} numberOfLines={1} />
-              <AppText variant="caption" tone="muted" style={{ fontSize: 11 }}>
+            <View style={{ alignItems: 'flex-end', gap: d.space.micro }}>
+              <MoneyText amount={row.total} variant="money" tone="neutral" showSign={false} numberOfLines={1} />
+              <AppText variant="caption" style={{ color: d.color.mutedInk }}>
                 {formatPercent(row.share, 0)}
               </AppText>
             </View>
           </Pressable>
         ))}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-          <AppText variant="caption" tone="muted">
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             Total spending
           </AppText>
-          <MoneyText amount={data.total} variant="numericCaption" tone="neutral" showSign={false} />
+          <MoneyText amount={data.total} variant="money" tone="neutral" showSign={false} />
         </View>
       </View>
     </WidgetCard>
   );
 };
 
-const BudgetProgressWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
+const BudgetProgressWidget: React.FC<WidgetProps> = ({ widget, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 5;
   const { data, loading } = useQuery(() => getBudgetProgressList(), []);
   if (loading || !data) return <WidgetCard title="Budgets"><WidgetLoading /></WidgetCard>;
   if (data.length === 0) {
@@ -850,35 +930,34 @@ const BudgetProgressWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   }
   return (
     <WidgetCard title="Budgets" subtitle={`${data.length} active`} actionLabel="All" onAction={() => onNavigate('/budgets')}>
-      <View style={{ gap: 18 }}>
-        {data.slice(0, 3).map((budget) => (
-          <Pressable key={budget.budget.id} onPress={() => onNavigate(`/budget/${budget.budget.id}`)} style={{ gap: 8 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' }}>
-              <AppText variant="bodyMedium" numberOfLines={1} style={{ flex: 1, marginRight: 8 }}>
+      <View style={{ gap: d.space.block }}>
+        {data.slice(0, limit).map((budget) => (
+          <Pressable key={budget.budget.id} onPress={() => onNavigate(`/budget/${budget.budget.id}`)} style={{ gap: d.space.related }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: d.space.related }}>
+              <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
                 {budget.categoryName}
               </AppText>
-              <AppText variant="numericSmall" tone={budget.percent > 100 ? 'negative' : 'primary'}>
+              <AppText variant="money" style={{ color: budget.percent > 100 ? d.color.expense : d.color.ink }}>
                 {money.format(budget.spent)}
-                <AppText variant="caption" tone="muted"> of {money.format(budget.budget.amount)}</AppText>
               </AppText>
             </View>
             <ProgressBar
               progress={budget.percent}
-              height={7}
+              height={8}
               color={
                 budget.percent >= 100
-                  ? theme.colors.negative
+                  ? d.color.expense
                   : budget.percent >= 85
-                    ? theme.colors.warning
-                    : theme.colors.positive
+                    ? d.color.warning
+                    : d.color.primary
               }
             />
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <AppText variant="caption" tone={budget.remaining >= 0 ? 'secondary' : 'negative'}>
-                {budget.remaining >= 0 ? `${money.format(budget.remaining)} remaining` : `${money.format(Math.abs(budget.remaining))} over budget`}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: d.space.related }}>
+              <AppText variant="meta" style={{ color: budget.remaining >= 0 ? d.color.mutedInk : d.color.expense }}>
+                {budget.remaining >= 0 ? `${money.format(budget.remaining)} left` : `${money.format(Math.abs(budget.remaining))} over budget`} of {money.format(budget.budget.amount)}
               </AppText>
               {budget.remaining >= 0 ? (
-                <AppText variant="caption" tone="muted">
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                   {money.format(budget.safeToSpendPerDay)}/day safe
                 </AppText>
               ) : null}
@@ -890,12 +969,14 @@ const BudgetProgressWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   );
 };
 
-const RecentTransactionsWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const RecentTransactionsWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const range = React.useMemo(() => getPeriodRange('30d', {}), []);
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 5;
   const { data, loading } = useQuery(
-    () => getRecentLedgerTransactions({ range, accountIds: config.accountIds }, 6, true),
-    [config.accountIds?.join(',')],
+    () => getRecentLedgerTransactions({ range, accountIds: config.accountIds }, 5, true),
+    [config.accountIds?.join(','), range.start.getTime(), range.end.getTime()],
   );
   if (loading || !data) {
     return (
@@ -914,45 +995,45 @@ const RecentTransactionsWidget: React.FC<WidgetProps> = ({ config, onNavigate })
   return (
     <WidgetCard title="Recent activity" actionLabel="View all" onAction={() => onNavigate('/transactions')}>
       <View>
-        {data.map((row, index) => {
-          const color = row.categoryColor ?? theme.colors.muted;
+        {data.slice(0, limit).map((row, index) => {
+          const color = row.categoryColor ?? d.color.mutedInk;
           const title = row.merchant ?? row.description ?? row.categoryName ?? 'Transaction';
           return (
             <Pressable
               key={`${row.id}-${row.categoryId ?? 'none'}`}
               onPress={() => onNavigate(`/transaction/${row.id}`)}
               accessibilityRole="button"
-              accessibilityLabel={title}
+              accessibilityLabel={`${title}, ${formatDayMonth(new Date(row.date))}`}
               style={({ pressed }) => ({
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: theme.spacing.md,
-                paddingVertical: theme.spacing.md,
+                gap: d.space.item,
+                paddingVertical: d.space.item,
+                minHeight: 56,
                 borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                borderTopColor: theme.colors.border,
-                opacity: pressed ? 0.7 : 1,
+                borderTopColor: d.color.divider,
+                opacity: pressed ? 0.72 : 1,
               })}>
               <View
                 style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 20,
+                  width: d.size.ledgerIcon,
+                  height: d.size.ledgerIcon,
+                  borderRadius: d.shape.categoryTile,
                   backgroundColor: `${color}22`,
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}>
-                <Ionicons name={(row.categoryIcon as IconName) ?? 'pricetag-outline'} size={18} color={color} />
+                <Ionicons name={(row.categoryIcon as IconName) ?? 'pricetag-outline'} size={d.size.iconRow} color={color} />
               </View>
-              <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
-                <AppText variant="bodyMedium" numberOfLines={1}>
+              <View style={{ flex: 1, gap: d.space.micro, minWidth: 0 }}>
+                <AppText variant="row" numberOfLines={1} style={{ color: d.color.ink }}>
                   {title}
                 </AppText>
-                <AppText variant="caption" tone="muted" numberOfLines={1}>
+                <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={1}>
                   {[row.categoryName ?? 'Uncategorised', formatDayMonth(new Date(row.date))].filter(Boolean).join(' · ')}
                 </AppText>
               </View>
-              <MoneyText amount={row.amount} variant="numericSmall" tone={row.isTransfer ? 'neutral' : 'auto'} numberOfLines={1} />
-              <Ionicons name="chevron-forward" size={15} color={theme.colors.muted} />
+              <MoneyText amount={row.amount} variant="money" tone={row.isTransfer ? 'neutral' : 'auto'} numberOfLines={1} />
             </Pressable>
           );
         })}
@@ -961,9 +1042,11 @@ const RecentTransactionsWidget: React.FC<WidgetProps> = ({ config, onNavigate })
   );
 };
 
-const TopMerchantsWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const TopMerchantsWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 5;
   const range = useRange(config);
   const { data, loading } = useQuery(() => getTopMerchants({ range, accountIds: config.accountIds }, 5), [range.start.getTime(), range.end.getTime()]);
   if (loading || !data) return <WidgetCard title="Top merchants"><WidgetLoading /></WidgetCard>;
@@ -977,18 +1060,18 @@ const TopMerchantsWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   const max = Math.max(...data.map((row) => row.total), 1);
   return (
     <WidgetCard title="Top merchants">
-      <View style={{ gap: 14 }}>
-        {data.map((row) => (
-          <Pressable key={row.name} onPress={() => onNavigate(`/merchant/${encodeURIComponent(row.name)}`)} style={{ gap: 6 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <AppText variant="bodySmall" numberOfLines={1} style={{ flex: 1, marginRight: 8 }}>
+      <View style={{ gap: d.space.item }}>
+        {data.slice(0, limit).map((row) => (
+          <Pressable key={row.name} onPress={() => onNavigate(`/merchant/${encodeURIComponent(row.name)}`)} style={{ gap: d.space.related }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: d.space.related }}>
+              <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
                 {row.name}
               </AppText>
-              <AppText variant="numericCaption" tone="secondary">
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                 {money.format(row.total)} · {row.count}×
               </AppText>
             </View>
-            <ProgressBar progress={(row.total / max) * 100} height={5} color={theme.colors.accent.base} />
+            <ProgressBar progress={(row.total / max) * 100} height={6} color={d.color.primary} />
           </Pressable>
         ))}
       </View>
@@ -996,8 +1079,9 @@ const TopMerchantsWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   );
 };
 
-const LargestExpensesWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const LargestExpensesWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const money = useMoney();
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 5;
   const range = useRange(config);
   const { data, loading } = useQuery(
     () => getLargestExpenses({ range, accountIds: config.accountIds }, 5),
@@ -1014,7 +1098,7 @@ const LargestExpensesWidget: React.FC<WidgetProps> = ({ config, onNavigate }) =>
   return (
     <WidgetCard title="Largest expenses">
       <View style={{ gap: 2 }}>
-        {data.map((row) => (
+        {data.slice(0, limit).map((row) => (
           <Pressable
             key={row.id}
             onPress={() => onNavigate(`/transaction/${row.id}`)}
@@ -1035,10 +1119,12 @@ const LargestExpensesWidget: React.FC<WidgetProps> = ({ config, onNavigate }) =>
   );
 };
 
-const AccountBalancesWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const AccountBalancesWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const scopeAccountId = config.accountIds?.[0] ?? null;
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 5;
   const { data, loading } = useQuery(() => getNetWorthSummary(config.accountIds), [config.accountIds?.join(',')]);
   if (loading || !data) return <WidgetCard title="Accounts"><WidgetLoading /></WidgetCard>;
   const visible = data.accounts.filter((account) => account.visibleOnDashboard);
@@ -1052,16 +1138,18 @@ const AccountBalancesWidget: React.FC<WidgetProps> = ({ config, onNavigate }) =>
   return (
     <WidgetCard title="Accounts" actionLabel="All" onAction={() => onNavigate('/accounts')}>
       <View style={{ gap: 2 }}>
-        {visible.slice(0, scopeAccountId ? 1 : 5).map((account) => (
+        {visible.slice(0, scopeAccountId ? 1 : limit).map((account) => (
           <Pressable
             key={account.id}
             onPress={() => onNavigate(`/account/${account.id}`)}
-            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: account.color ?? theme.colors.accent.base }} />
-              <AppText variant="bodySmall">{account.name}</AppText>
+            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48, paddingVertical: d.space.related }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.item }}>
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: account.color ?? d.color.primary }} />
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                {account.name}
+              </AppText>
             </View>
-            <MoneyText amount={account.currentBalance} variant="numericCaption" tone="neutral" />
+            <MoneyText amount={account.currentBalance} variant="money" tone="neutral" showSign={false} />
           </Pressable>
         ))}
       </View>
@@ -1069,7 +1157,7 @@ const AccountBalancesWidget: React.FC<WidgetProps> = ({ config, onNavigate }) =>
   );
 };
 
-const NetWorthTrendWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const NetWorthTrendWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const money = useMoney();
   const chartSettings = useChartSettings();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
@@ -1091,6 +1179,17 @@ const NetWorthTrendWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   const first = data[0]!.value;
   const last = data[data.length - 1]!.value;
   const change = percentageChange(last, first);
+  const changeLabel = change === null ? undefined : `${change >= 0 ? '+' : '−'}${formatPercent(Math.abs(change), 1)} over the period`;
+  if (widget.height === 'compact') {
+    return (
+      <WidgetCard
+        title={scopeAccountId ? 'Balance trend' : 'Net worth trend'}
+        subtitle={changeLabel}
+        onPress={() => onNavigate(scopeAccountId ? `/account/${scopeAccountId}` : '/reports/health')}>
+        <MoneyText amount={last} variant="metric" tone="neutral" showSign={false} />
+      </WidgetCard>
+    );
+  }
   return (
     <WidgetCard
       title={scopeAccountId ? 'Balance trend' : 'Net worth trend'}
@@ -1116,9 +1215,11 @@ const NetWorthTrendWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   );
 };
 
-const MonthlyComparisonWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const MonthlyComparisonWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 5;
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
   const { data, loading } = useQuery(async () => {
     const range = getPeriodRange('thisMonth', { monthStartDay });
@@ -1131,7 +1232,7 @@ const MonthlyComparisonWidget: React.FC<WidgetProps> = ({ config, onNavigate }) 
   }, [monthStartDay, config.accountIds?.join(',')]);
   if (loading || !data) return <WidgetCard title="Monthly comparison"><WidgetLoading /></WidgetCard>;
   const previousMap = new Map(data.previous.rows.map((row) => [row.categoryId ?? 'none', row.total]));
-  const comparisons = data.current.rows.slice(0, 5).map((row) => {
+  const comparisons = data.current.rows.slice(0, limit).map((row) => {
     const previous = previousMap.get(row.categoryId ?? 'none') ?? 0;
     return { ...row, previous, change: percentageChange(row.total, previous) };
   });
@@ -1149,21 +1250,23 @@ const MonthlyComparisonWidget: React.FC<WidgetProps> = ({ config, onNavigate }) 
           <Pressable
             key={row.categoryId ?? 'none'}
             onPress={() => (row.categoryId ? onNavigate(`/category/${row.categoryId}`) : undefined)}
-            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 9 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related, minHeight: 48, paddingVertical: d.space.related }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, flex: 1, minWidth: 0 }}>
               <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: row.color }} />
-              <AppText variant="bodySmall" numberOfLines={1} style={{ flex: 1 }}>
+              <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
                 {row.name}
               </AppText>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <AppText variant="numericCaption" tone="muted">
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                 {money.format(row.previous, { compact: true })}
               </AppText>
-              <Ionicons name="arrow-forward" size={11} color={theme.colors.muted} />
-              <AppText variant="numericCaption">{money.format(row.total, { compact: true })}</AppText>
+              <Ionicons name="arrow-forward" size={12} color={d.color.mutedInk} />
+              <AppText variant="money" style={{ color: d.color.ink }}>
+                {money.format(row.total, { compact: true })}
+              </AppText>
               {row.change !== null ? (
-                <AppText variant="caption" tone={row.change > 0 ? 'negative' : 'positive'} style={{ minWidth: 46, textAlign: 'right' }}>
+                <AppText variant="meta" style={{ minWidth: 44, textAlign: 'right', color: row.change > 0 ? d.color.expense : d.color.income }}>
                   {row.change > 0 ? '+' : '−'}
                   {formatPercent(Math.abs(row.change), 0)}
                 </AppText>
@@ -1230,9 +1333,11 @@ const DailySpendingWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   );
 };
 
-const RecurringUpcomingWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
-  const money = useMoney();
-  const { data, loading } = useQuery(() => getUpcoming(4), []);
+const RecurringUpcomingWidget: React.FC<WidgetProps> = ({ widget, onNavigate }) => {
+  const theme = useTheme();
+  const d = theme.design;
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 3;
+  const { data, loading } = useQuery(() => getUpcoming(3), []);
   if (loading || !data) return <WidgetCard title="Upcoming"><WidgetLoading /></WidgetCard>;
   if (data.length === 0) {
     return (
@@ -1244,21 +1349,37 @@ const RecurringUpcomingWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   return (
     <WidgetCard title="Upcoming" actionLabel="Manage" onAction={() => onNavigate('/recurring')}>
       <View style={{ gap: 2 }}>
-        {data.map((item) => (
+        {data.slice(0, limit).map((item, index) => (
           <Pressable
             key={item.recurring.id}
             onPress={() => onNavigate('/recurring')}
-            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 9 }}>
+            accessibilityRole="button"
+            accessibilityLabel={`${item.recurring.merchant}, ${formatDayMonth(item.nextDate)}`}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              paddingVertical: 12,
+              minHeight: 56,
+              borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+              borderTopColor: d.color.divider,
+            }}>
             <View style={{ flex: 1 }}>
-              <AppText variant="bodySmall" numberOfLines={1}>
+              <AppText variant="row" numberOfLines={1}>
                 {item.recurring.merchant}
               </AppText>
-              <AppText variant="caption" tone="muted">
+              <AppText variant="meta" tone="muted">
                 {formatDayMonth(item.nextDate)}
                 {item.recurring.isSubscription ? ' · Subscription' : ''}
               </AppText>
             </View>
-            <MoneyText amount={item.recurring.type === 'income' ? item.recurring.amount : -item.recurring.amount} variant="numericCaption" tone="neutral" />
+            <MoneyText
+              amount={item.recurring.type === 'income' ? item.recurring.amount : -item.recurring.amount}
+              variant="money"
+              tone="auto"
+              showSign
+            />
           </Pressable>
         ))}
       </View>
@@ -1296,7 +1417,8 @@ const CashFlowWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   );
 };
 
-const ReviewQueueWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
+const ReviewQueueWidget: React.FC<WidgetProps> = ({ widget, onNavigate }) => {
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 3;
   const { data, loading } = useQuery(() => getReviewQueue(3), []);
   if (loading) return <WidgetCard title="Review"><WidgetLoading /></WidgetCard>;
   const items = data ?? [];
@@ -1304,7 +1426,7 @@ const ReviewQueueWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   return (
     <WidgetCard title="Review" subtitle={`${items.length} need${items.length === 1 ? 's' : ''} attention`} actionLabel="Review all" onAction={() => onNavigate('/review')}>
       <View style={{ gap: 2 }}>
-        {items.map((item) => (
+        {items.slice(0, limit).map((item) => (
           <Pressable
             key={item.id}
             onPress={() => onNavigate(`/transaction/${item.id}`)}
@@ -1325,8 +1447,9 @@ const ReviewQueueWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   );
 };
 
-const GoalsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
+const GoalsWidget: React.FC<WidgetProps> = ({ widget, onNavigate }) => {
   const money = useMoney();
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 3;
   const { data, loading } = useQuery(() => getGoalsProgress(), []);
   if (loading || !data) return <WidgetCard title="Goals"><WidgetLoading /></WidgetCard>;
   if (data.length === 0) {
@@ -1346,7 +1469,7 @@ const GoalsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   return (
     <WidgetCard title="Goals" actionLabel="All" onAction={() => onNavigate('/goals')}>
       <View style={{ gap: 14 }}>
-        {data.slice(0, 3).map((progress) => (
+        {data.slice(0, limit).map((progress) => (
           <Pressable key={progress.goal.id} onPress={() => onNavigate(`/goal/${progress.goal.id}`)} style={{ gap: 7 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
               <AppText variant="bodySmall">{progress.goal.name}</AppText>
@@ -1470,6 +1593,7 @@ const SubscriptionsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
 
 const InsightsWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const range = useRange(config);
   const currency = useSettingsStore((state) => state.general.currency);
   const grouping = useSettingsStore((state) => state.general.numberGrouping);
@@ -1489,24 +1613,26 @@ const InsightsWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   if (data.length === 0) return null;
 
   const toneColors: Record<string, string> = {
-    positive: theme.colors.positive,
-    negative: theme.colors.negative,
-    warning: theme.colors.warning,
-    neutral: theme.colors.muted,
+    positive: d.color.income,
+    negative: d.color.expense,
+    warning: d.color.warning,
+    neutral: d.color.mutedInk,
   };
 
   return (
     <WidgetCard title="Insights">
-      <View style={{ gap: 14 }}>
+      <View style={{ gap: d.space.item }}>
         {data.map((insight) => (
           <Pressable
             key={insight.id}
             onPress={() => insight.href && onNavigate(insight.href)}
-            style={{ flexDirection: 'row', gap: 10 }}>
-            <Ionicons name={insight.icon as IconName} size={16} color={toneColors[insight.tone]} style={{ marginTop: 2 }} />
-            <View style={{ flex: 1, gap: 2 }}>
-              <AppText variant="bodySmall">{insight.title}</AppText>
-              <AppText variant="caption" tone="muted">
+            style={{ flexDirection: 'row', gap: d.space.item }}>
+            <Ionicons name={insight.icon as IconName} size={d.size.iconInline} color={toneColors[insight.tone]} style={{ marginTop: 3 }} />
+            <View style={{ flex: 1, gap: d.space.micro }}>
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                {insight.title}
+              </AppText>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                 {insight.detail}
               </AppText>
             </View>
@@ -1548,15 +1674,16 @@ const FinancialHealthWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   );
 };
 
-const InstallmentsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
+const InstallmentsWidget: React.FC<WidgetProps> = ({ widget, onNavigate }) => {
   const money = useMoney();
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 3;
   const { data, loading } = useQuery(() => import('@/services/installments.service').then((m) => m.listInstallmentProgress()), []);
   if (loading || !data) return <WidgetCard title="Installments"><WidgetLoading /></WidgetCard>;
   if (data.length === 0) return null;
   return (
     <WidgetCard title="Installments" actionLabel="Manage" onAction={() => onNavigate('/installments')}>
       <View style={{ gap: 14 }}>
-        {data.slice(0, 3).map((plan) => (
+        {data.slice(0, limit).map((plan) => (
           <View key={plan.plan.id} style={{ gap: 7 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
               <AppText variant="bodySmall">{plan.plan.name}</AppText>
@@ -1575,9 +1702,11 @@ const InstallmentsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   );
 };
 
-const UpcomingPaymentsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
+const UpcomingPaymentsWidget: React.FC<WidgetProps> = ({ widget, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 4;
   const notifications = useSettingsStore((state) => state.notifications);
   const { data, loading } = useQuery(
     () =>
@@ -1601,40 +1730,40 @@ const UpcomingPaymentsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
     ],
   );
   if (loading) return <WidgetCard title="Reminders"><WidgetLoading /></WidgetCard>;
-  const items = (data ?? []).slice(0, 4);
+  const items = (data ?? []).slice(0, limit);
   if (items.length === 0) return null;
   return (
     <WidgetCard title="Reminders" actionLabel="Settings" onAction={() => onNavigate('/settings/notifications')}>
-      <View style={{ gap: 10 }}>
+      <View style={{ gap: d.space.item }}>
         {items.map((reminder) => (
           <Pressable
             key={reminder.id}
             onPress={() => reminder.href && onNavigate(reminder.href)}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.item, minHeight: 48 }}>
             <View
               style={{
-                width: 6,
-                height: 6,
-                borderRadius: 3,
+                width: 8,
+                height: 8,
+                borderRadius: 4,
                 backgroundColor:
                   reminder.severity === 'negative'
-                    ? theme.colors.negative
+                    ? d.color.expense
                     : reminder.severity === 'warning'
-                      ? theme.colors.warning
-                      : theme.colors.accent.base,
+                      ? d.color.warning
+                      : d.color.primary,
               }}
             />
             <View style={{ flex: 1 }}>
-              <AppText variant="bodySmall" numberOfLines={1}>
+              <AppText variant="row" numberOfLines={1} style={{ color: d.color.ink }}>
                 {reminder.title}
               </AppText>
-              <AppText variant="caption" tone="muted">
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                 {reminder.detail}
                 {reminder.date ? ` · ${formatDayMonth(new Date(reminder.date))}` : ''}
               </AppText>
             </View>
             {reminder.amount !== null ? (
-              <MoneyText amount={reminder.amount} variant="numericCaption" tone="neutral" />
+              <MoneyText amount={reminder.amount} variant="money" tone="neutral" />
             ) : null}
           </Pressable>
         ))}
@@ -1650,10 +1779,12 @@ const UpcomingPaymentsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
  * with the one before it; the list underneath spells out the change, and every
  * row opens the category's own detail screen.
  */
-const CategoryMonthlyWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
+const CategoryMonthlyWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }) => {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const chart = useChartColors();
+  const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 4;
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
   const { data, loading } = useQuery(
     () => getCategoryMonthlyTrends({ months: 6, monthStartDay, accountIds: config.accountIds }),
@@ -1664,7 +1795,7 @@ const CategoryMonthlyWidget: React.FC<WidgetProps> = ({ config, onNavigate }) =>
 
   const current = data.months[data.months.length - 1];
   const previous = data.months[data.months.length - 2];
-  const rows = data.rows.filter((row) => row.current > 0 || row.previous > 0).slice(0, 5);
+  const rows = data.rows.filter((row) => row.current > 0 || row.previous > 0).slice(0, limit);
   if (rows.length === 0) {
     return (
       <WidgetCard title="Category trends" actionLabel="Analytics" onAction={() => onNavigate('/analytics')}>
@@ -1694,41 +1825,40 @@ const CategoryMonthlyWidget: React.FC<WidgetProps> = ({ config, onNavigate }) =>
             value: row.previous,
           }))}
           height={150}
-          color={chart.slice(0, theme.colors.accent.base)}
-          secondaryColor={theme.colors.muted}
+          color={chart.slice(0, d.color.primary)}
+          secondaryColor={d.color.mutedInk}
           compactLabels
         />
       </View>
 
-      <View style={{ gap: 12, marginTop: theme.spacing.md }}>
+      <View style={{ gap: d.space.item, marginTop: d.space.item }}>
         {rows.slice(0, 4).map((row, index) => (
           <Pressable
             key={row.categoryId ?? row.name}
             onPress={() => (row.categoryId ? onNavigate(`/category/${row.categoryId}`) : undefined)}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.item, minHeight: 40 }}>
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: chart.slice(index, row.color) }} />
-            <AppText variant="caption" numberOfLines={1} style={{ flex: 1 }}>
+            <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
               {row.name}
             </AppText>
-            <AppText variant="numericCaption" tone="secondary">
+            <AppText variant="money" style={{ color: d.color.ink }}>
               {money.format(row.current, { compact: true })}
             </AppText>
             {row.change !== null ? (
               <Row gap="xs" align="center" style={{ minWidth: 52, justifyContent: 'flex-end' }}>
                 <Ionicons
                   name={row.change > 0 ? 'arrow-up' : 'arrow-down'}
-                  size={11}
-                  color={row.change > 0 ? theme.colors.negative : theme.colors.positive}
+                  size={12}
+                  color={row.change > 0 ? d.color.expense : d.color.income}
                 />
                 <AppText
-                  variant="caption"
-                  tone={row.change > 0 ? 'negative' : 'positive'}
-                  style={{ fontSize: 11 }}>
+                  variant="meta"
+                  style={{ color: row.change > 0 ? d.color.expense : d.color.income }}>
                   {formatPercent(Math.abs(row.change), 0)}
                 </AppText>
               </Row>
             ) : (
-              <AppText variant="caption" tone="muted" style={{ fontSize: 11, minWidth: 52, textAlign: 'right' }}>
+              <AppText variant="meta" style={{ color: d.color.mutedInk, minWidth: 52, textAlign: 'right' }}>
                 new
               </AppText>
             )}
@@ -1744,7 +1874,7 @@ const CategoryMonthlyWidget: React.FC<WidgetProps> = ({ config, onNavigate }) =>
 const REGISTRY: Record<string, WidgetDefinition> = {
   net_worth: { type: 'net_worth', title: 'Net Worth', description: 'Your wealth with month-over-month change', icon: 'trending-up-outline', defaultWidth: 'full', defaultHeight: 'tall', Component: NetWorthWidget },
   quick_actions: { type: 'quick_actions', title: 'Quick Actions', description: 'Add expense, income, transfer, import', icon: 'flash-outline', defaultWidth: 'full', defaultHeight: 'compact', Component: QuickActionsWidget },
-  safe_to_spend: { type: 'safe_to_spend', title: 'Safe to Spend', description: 'Cash minus bills, savings and budget commitments', icon: 'shield-checkmark-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: SafeToSpendWidget },
+  safe_to_spend: { type: 'safe_to_spend', title: 'Safe to Spend', description: 'Cash minus bills, savings and budget commitments', icon: 'shield-checkmark-outline', defaultWidth: 'full', defaultHeight: 'tall', Component: SafeToSpendWidget },
   total_balance: { type: 'total_balance', title: 'Total Balance', description: 'Spendable balance across accounts', icon: 'wallet-outline', defaultWidth: 'half', defaultHeight: 'compact', Component: TotalBalanceWidget },
   income_expense: { type: 'income_expense', title: 'Cash Flow', description: 'Income vs expenses this period', icon: 'swap-vertical-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: IncomeExpenseWidget },
   spending_total: { type: 'spending_total', title: 'Spending', description: 'Total spending this period', icon: 'card-outline', defaultWidth: 'half', defaultHeight: 'compact', Component: SpendingTotalWidget },
@@ -1754,14 +1884,14 @@ const REGISTRY: Record<string, WidgetDefinition> = {
   category_breakdown: { type: 'category_breakdown', title: 'Spending Categories', description: 'Donut with category shares', icon: 'pie-chart-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: CategoryBreakdownWidget },
   category_monthly: { type: 'category_monthly', title: 'Category Trends', description: 'Month-on-month spending per category', icon: 'analytics-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: CategoryMonthlyWidget },
   budget_progress: { type: 'budget_progress', title: 'Budgets', description: 'Progress of your active budgets', icon: 'wallet-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: BudgetProgressWidget },
-  recent_transactions: { type: 'recent_transactions', title: 'Recent Transactions', description: 'Your latest activity', icon: 'receipt-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: RecentTransactionsWidget },
+  recent_transactions: { type: 'recent_transactions', title: 'Recent Transactions', description: 'Your latest activity', icon: 'receipt-outline', defaultWidth: 'full', defaultHeight: 'tall', Component: RecentTransactionsWidget },
   top_merchants: { type: 'top_merchants', title: 'Top Merchants', description: 'Where the money goes', icon: 'storefront-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: TopMerchantsWidget },
   largest_expenses: { type: 'largest_expenses', title: 'Largest Expenses', description: 'Biggest single transactions', icon: 'podium-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: LargestExpensesWidget },
   account_balances: { type: 'account_balances', title: 'Account Balances', description: 'Balances of your accounts', icon: 'wallet-outline', defaultWidth: 'half', defaultHeight: 'medium', Component: AccountBalancesWidget },
   net_worth_trend: { type: 'net_worth_trend', title: 'Net Worth Trend', description: 'Historical net worth chart', icon: 'trending-up-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: NetWorthTrendWidget },
   monthly_comparison: { type: 'monthly_comparison', title: 'Monthly Comparison', description: 'This month vs last month by category', icon: 'calendar-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: MonthlyComparisonWidget },
   daily_spending: { type: 'daily_spending', title: 'Daily Spending', description: 'Today, averages, highs and lows', icon: 'today-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: DailySpendingWidget },
-  recurring_upcoming: { type: 'recurring_upcoming', title: 'Upcoming', description: 'Next recurring payments', icon: 'repeat-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: RecurringUpcomingWidget },
+  recurring_upcoming: { type: 'recurring_upcoming', title: 'Upcoming', description: 'Next recurring payments', icon: 'repeat-outline', defaultWidth: 'full', defaultHeight: 'tall', Component: RecurringUpcomingWidget },
   cash_flow: { type: 'cash_flow', title: 'Money Flow', description: 'Where money flows out (flow bars)', icon: 'git-branch-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: CashFlowWidget },
   review_queue: { type: 'review_queue', title: 'Review', description: 'Transactions needing attention', icon: 'checkmark-done-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: ReviewQueueWidget },
   goals: { type: 'goals', title: 'Goals', description: 'Savings goal progress', icon: 'flag-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: GoalsWidget },
@@ -1785,6 +1915,7 @@ export function renderWidget(
   widget: DashboardWidget,
   onNavigate: (href: string) => void,
   scopeAccountId?: string | null,
+  focal?: boolean,
 ): React.ReactNode {
   const definition = getWidgetDefinition(widget.type);
   if (!definition) return null;
@@ -1801,7 +1932,7 @@ export function renderWidget(
   }
   // A Home account scope overrides (never silences) each widget's own filter.
   const scopedConfig: WidgetConfig = scopeAccountId ? { ...config, accountIds: [scopeAccountId] } : config;
-  return <definition.Component widget={widget} config={scopedConfig} onNavigate={onNavigate} />;
+  return <definition.Component widget={widget} config={scopedConfig} onNavigate={onNavigate} focal={focal} />;
 }
 
 const configCache = new WeakMap<DashboardWidget, WidgetConfig>();
@@ -1809,8 +1940,8 @@ const configCache = new WeakMap<DashboardWidget, WidgetConfig>();
 export const WIDGET_PRESETS: Record<string, { label: string; description: string; widgets: string[] }> = {
   overview: {
     label: 'Overview',
-    description: 'The default blend of net worth, cash flow and spending',
-    widgets: ['net_worth', 'safe_to_spend', 'income_expense', 'spending_total', 'savings_rate', 'spending_trend', 'category_breakdown', 'budget_progress', 'recent_transactions'],
+    description: 'Safe to spend, upcoming obligations and recent activity',
+    widgets: ['safe_to_spend', 'recurring_upcoming', 'recent_transactions', 'net_worth', 'quick_actions', 'income_expense', 'category_breakdown'],
   },
   cash_flow: {
     label: 'Cash Flow',

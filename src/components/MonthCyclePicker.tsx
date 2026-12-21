@@ -1,22 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { Chip } from '@/components/ui/controls';
-import { Row } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
 import { PickerSheet } from '@/components/ui/sheets';
 import { useTheme } from '@/theme/theme';
 import { monthCycleBuckets } from '@/utils/date';
 
 /**
- * Month-on-month cycle picker: a pill showing the cycle ("October 2026") that
- * opens a sheet with the current cycle plus the ones before it. `value` is the
- * offset in cycles back from the current one (0 = this cycle); a "This cycle"
- * chip appears whenever a past cycle is selected so one tap resets.
- *
- * Shared by the Category trends page and the category detail's month-on-month
- * card — keep the two experiences identical.
+ * Month-on-month cycle picker (DESIGN.md §04/§08): a pill showing the cycle
+ * ("October 2026") that opens a sheet listing the current cycle and the ones
+ * before it. `value` is the offset in cycles back from the current one (0 =
+ * this cycle); a "This cycle" chip resets whenever a past cycle is selected.
+ * Shared by the Category trends page and the category detail MoM card.
  */
 export function MonthCyclePicker({
   monthStartDay,
@@ -33,6 +30,7 @@ export function MonthCyclePicker({
   cycles?: number;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [open, setOpen] = useState(false);
 
   const options = useMemo(() => {
@@ -49,29 +47,29 @@ export function MonthCyclePicker({
 
   return (
     <>
-      <Row gap="sm" align="center" wrap>
+      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: d.size.chipGap }}>
         <Pressable
           onPress={() => setOpen(true)}
           accessibilityRole="button"
           accessibilityLabel={`Change month — ${label}`}
-          style={{
+          style={({ pressed }) => ({
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 5,
-            paddingHorizontal: theme.spacing.sm + 2,
-            paddingVertical: 5,
-            borderRadius: theme.radius.full,
-            backgroundColor: theme.colors.inputBackground,
+            gap: d.space.tight,
+            minHeight: d.size.touchTarget,
+            paddingHorizontal: d.space.item,
+            borderRadius: d.shape.chip,
             borderWidth: 1,
-            borderColor: theme.colors.border,
-          }}>
-          <AppText variant="label" tone="muted">
-            {label.toUpperCase()}
+            borderColor: d.color.outline,
+            backgroundColor: pressed ? d.color.pressed : d.color.surface,
+          })}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            {label}
           </AppText>
-          <Ionicons name="chevron-down" size={13} color={theme.colors.muted} />
+          <Ionicons name="chevron-down" size={d.size.iconInline} color={d.color.mutedInk} />
         </Pressable>
         {value > 0 ? <Chip label="This cycle" size="sm" onPress={() => onChange(0)} /> : null}
-      </Row>
+      </View>
 
       <PickerSheet
         visible={open}

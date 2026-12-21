@@ -238,8 +238,8 @@ check('date picker closes back to the filter sheet', dateClosed);
 const filterBack = await waitForText('Choose categories');
 check('filter sheet survives the date picker', filterBack);
 
-/* 6 — apply closes the whole stack */
-const applyClicked = await clickText('Apply');
+/* 6 — apply closes the whole stack (label previews the match count: "Show N transactions") */
+const applyClicked = (await clickTextPrefix('Show ')) || (await clickText('Apply'));
 check('apply is clickable', applyClicked);
 const filterClosed = await waitForTextGone('Choose categories');
 check('filter sheet closes after apply', filterClosed);
@@ -258,7 +258,7 @@ if (!switchClicked) switchClicked = await clickTextPrefix('Filters');
 check('filters shortcut inside view options is clickable', switchClicked);
 const filtersFromViewOptions = await waitForText('Choose categories');
 check('filter sheet opens from view options', filtersFromViewOptions);
-const appliedFromViewOptions = await clickText('Apply');
+const appliedFromViewOptions = (await clickTextPrefix('Show ')) || (await clickText('Apply'));
 check('filter sheet from view options can be applied', appliedFromViewOptions);
 const closedAgain = await waitForTextGone('Choose categories');
 check('filter sheet from view options closes', closedAgain);

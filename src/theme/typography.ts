@@ -1,17 +1,25 @@
 import type { TextStyle } from 'react-native';
 
-import { FONT_OPTIONS, fontFamiliesFor, type FontFamilies } from './fonts';
-import { buildM3Typography, numericStyle, type M3TypeRole } from './m3';
+import { buildDesignTypography, type DesignTypeRole } from './design';
+import { DEFAULT_FONT_ID, FONT_OPTIONS, fontFamiliesFor, type FontFamilies } from './fonts';
+import type { M3TypeRole } from './m3';
 
 /**
- * Wallnut's text roles mapped onto the Material 3 type scale.
+ * Wallnut type roles.
  *
- * The variant names are kept from the previous design system because every
- * screen already uses them; their metrics now come from M3. New code should
- * prefer the M3 role styles (`theme.m3.type.titleLarge`, etc.).
+ * `DESIGN.md` §04 is the source of truth (`theme.design.type` / new code).
+ * The legacy variant names below are mapped onto those contract roles so
+ * every existing screen inherits the new scale without per-screen edits:
+ *
+ *  - caption → meta (supporting text), captionMedium → caption (small label)
+ *  - titleSmall → section, bodyMedium → row, label → action
+ *  - numeric* → display / metric / money with tabular figures
+ *
+ * Existing code should migrate to `theme.design.type.<role>` as screens are
+ * touched; do not add new uses of legacy variants.
  */
 
-export type TypographyVariant =
+export type LegacyTypographyVariant =
   | 'display'
   | 'headline'
   | 'title'
@@ -27,43 +35,54 @@ export type TypographyVariant =
   | 'numericMedium'
   | 'numericSmall'
   | 'numericBody'
-  | 'numericCaption'
-  | M3TypeRole;
+  | 'numericCaption';
 
-export type AppTypography = Record<TypographyVariant, TextStyle> & Record<M3TypeRole, TextStyle>;
+export type TypographyVariant = LegacyTypographyVariant | M3TypeRole | DesignTypeRole;
+
+export type AppTypography = Record<TypographyVariant, TextStyle>;
 
 export function buildTypography(families: FontFamilies, factor = 1): AppTypography {
-  const m3 = buildM3Typography(families, factor);
+  const t = buildDesignTypography(families, factor);
   return {
-    ...m3,
-    display: m3.displaySmall,
-    headline: m3.headlineMedium,
-    title: m3.titleLarge,
-    titleSmall: m3.titleMedium,
-    body: m3.bodyLarge,
-    // Emphasised body copy keeps the M3 metrics but uses the medium face.
-    bodyMedium: { ...m3.bodyLarge, fontFamily: families.medium },
-    bodySmall: m3.bodyMedium,
-    caption: m3.bodySmall,
-    captionMedium: m3.labelMedium,
-    label: m3.labelMedium,
-    overline: m3.labelSmall,
-    numericLarge: numericStyle({ ...m3.displaySmall, fontSize: round(40, factor), lineHeight: round(48, factor) }),
-    numericMedium: numericStyle({ ...m3.headlineMedium, fontSize: round(28, factor), lineHeight: round(36, factor) }),
-    numericSmall: numericStyle({ ...m3.titleLarge, fontSize: round(20, factor), lineHeight: round(28, factor) }),
-    numericBody: numericStyle(m3.bodyLarge),
-    numericCaption: numericStyle(m3.labelMedium),
+    // Contract roles (also available via theme.design.type)
+    ...t,
+
+    // Legacy aliases
+    display: t.display,
+    headline: t.metric,
+    title: t.title,
+    titleSmall: t.section,
+    body: t.body,
+    bodyMedium: t.row,
+    bodySmall: t.meta,
+    caption: t.meta,
+    captionMedium: t.caption,
+    label: t.action,
+    overline: t.caption,
+    numericLarge: t.display,
+    numericMedium: t.metric,
+    numericSmall: t.money,
+    numericBody: t.money,
+    numericCaption: t.caption,
+
+    // M3 role aliases kept for compatibility
+    displayLarge: t.display,
+    displayMedium: t.display,
+    displaySmall: t.display,
+    headlineLarge: t.title,
+    headlineMedium: t.title,
+    headlineSmall: t.section,
+    titleLarge: t.title,
+    titleMedium: t.row,
+    bodyLarge: t.body,
+    labelLarge: t.action,
+    labelMedium: t.caption,
+    labelSmall: t.caption,
   };
 }
 
-function round(value: number, factor: number) {
-  return Math.round(value * factor);
-}
-
-export const DEFAULT_FONT_ID = 'inter';
-
-/** Inter-based default — keeps direct imports working when no theme is present. */
+/** Manrope-based default — keeps direct imports working when no theme is present. */
 export const typography = buildTypography(fontFamiliesFor(DEFAULT_FONT_ID));
 
-export { FONT_OPTIONS };
+export { DEFAULT_FONT_ID, FONT_OPTIONS };
 export type { FontFamilies };

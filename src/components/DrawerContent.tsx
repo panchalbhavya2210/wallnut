@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDrawerStatus, type DrawerContentComponentProps } from 'expo-router/drawer';
 
 import { useTheme, type Theme } from '@/theme/theme';
+import { hexToRgba } from '@/theme/design';
 import { AppText } from './ui/text';
 import { useMoney } from '@/hooks/useMoney';
 import { getNetWorthSummary } from '@/services/analytics.service';
@@ -16,9 +17,9 @@ import type { IconName } from './ui/layout';
 
 /**
  * Drawer menu — the app's navigation hub. A searchable, grouped index of every
- * destination, with the net-worth summary pinned at the top. It is shared by
- * the in-shell drawer and the root-level overlay (see GlobalDrawer), so pushed
- * screens get the same menu without losing their place in the stack.
+ * destination, with the net-worth summary near the top. It is shared by the
+ * in-shell drawer and the root-level overlay (GlobalDrawer), so pushed screens
+ * get the same menu without losing their place in the stack.
  */
 
 export interface DrawerDestination {
@@ -104,8 +105,7 @@ interface DrawerSummary {
 /**
  * The drawer's net-worth snapshot is prefetched while the app is idle and kept
  * warm across drawer opens. Opening the drawer must never start a database
- * query: on Android that query ran on the JS thread during the slide animation,
- * which is exactly what made the menu feel delayed.
+ * query during the slide animation.
  */
 let drawerSummary: DrawerSummary | null = null;
 let drawerSummaryRequest: Promise<DrawerSummary> | null = null;
@@ -123,17 +123,22 @@ function loadDrawerSummary(): Promise<DrawerSummary> {
   return drawerSummaryRequest;
 }
 
+/** Called while the drawer is closed so opening it never starts SQLite work. */
+export function prefetchDrawerSummary(): void {
+  void loadDrawerSummary().catch(() => undefined);
+}
+
 function useDrawerSummary(active: boolean): DrawerSummary | null {
   const revision = useDbStore((state) => state.revision);
   const [summary, setSummary] = useState<DrawerSummary | null>(drawerSummary);
 
   useEffect(() => {
-    // While the menu is open, never start a database query: a write elsewhere
-    // must not turn into jank in the middle of the slide. Refresh happens while
-    // the drawer is closed and idle instead.
+    // While the menu is open and cached, never start a query: a write elsewhere
+    // must not turn into jank in the middle of the slide. If the cache is cold
+    // when the drawer opens, wait past the 260 ms slide before reading.
     if (active && drawerSummary) return;
     let cancelled = false;
-    const delay = active ? 0 : 450;
+    const delay = active ? 300 : 450;
     const timer = setTimeout(() => {
       void loadDrawerSummary()
         .then((next) => {
@@ -161,13 +166,13 @@ export function DrawerMenu({
   onClose?: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const insets = useSafeAreaInsets();
   const money = useMoney();
   const pathname = usePathname();
   const [search, setSearch] = useState('');
   const userName = useSettingsStore((state) => state.general.userName);
   const summary = useDrawerSummary(active);
-  const c = theme.m3.color;
 
   const query = search.trim().toLowerCase();
   const groups = useMemo(() => {
@@ -184,121 +189,141 @@ export function DrawerMenu({
   }, [query]);
 
   return (
-    <View style={{ flex: 1, backgroundColor: c.surfaceContainerLow, paddingTop: insets.top }}>
-      {/* Brand + net worth summary */}
-      <View style={{ paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.lg, gap: theme.spacing.lg }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <Image
-              source={theme.mode === 'dark' ? require('../../assets/images/logo-mark-dark.png') : require('../../assets/images/logo-mark-light.png')}
-              style={{ width: 32, height: 32 }}
-              resizeMode="contain"
-            />
-            <View>
-              <AppText variant="titleLarge">Wallnut</AppText>
-              <AppText variant="bodyMedium" tone="muted">
-                {userName ? `Signed for ${userName}` : 'Local-first finance'}
-              </AppText>
-            </View>
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <View
-              style={{
-                paddingHorizontal: 10,
-                paddingVertical: 4,
-                borderRadius: theme.m3.shape.full,
-                borderWidth: 1,
-                borderColor: c.outlineVariant,
-              }}>
-              <AppText variant="labelSmall" tone="muted">
-                V1.0
-              </AppText>
-            </View>
-            {onClose ? (
-              <Pressable
-                onPress={onClose}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Close menu"
-                android_ripple={{ color: theme.colors.ripple, borderless: true }}
-                style={({ pressed }) => ({
-                  width: 40,
-                  height: 40,
-                  borderRadius: theme.m3.shape.full,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  backgroundColor: pressed ? theme.colors.pressed : 'transparent',
-                })}>
-                <Ionicons name="close" size={22} color={c.onSurfaceVariant} />
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-
-        <Pressable
-          onPress={() => onNavigate({ label: 'Accounts', icon: 'wallet-outline', href: '/accounts', keywords: '' })}
-          android_ripple={{ color: theme.colors.ripple }}
-          style={({ pressed }) => ({
-            padding: theme.spacing.lg,
-            borderRadius: theme.m3.shape.extraLarge,
-            backgroundColor: c.primaryContainer,
-            opacity: pressed ? 0.9 : 1,
-            gap: 4,
-          })}>
-          <AppText variant="labelMedium" style={{ color: c.onPrimaryContainer, opacity: 0.8 }}>
-            Net worth
-          </AppText>
-          <AppText variant="headlineMedium" style={{ color: c.onPrimaryContainer }}>
-            {summary ? money.format(summary.netWorth) : '—'}
-          </AppText>
-          <AppText variant="bodyMedium" style={{ color: c.onPrimaryContainer, opacity: 0.8 }}>
-            {summary
-              ? `${summary.count} account${summary.count === 1 ? '' : 's'} · tap to manage`
-              : 'Preparing your summary…'}
-          </AppText>
-        </Pressable>
-      </View>
-
-      {/* Search */}
+    <View style={{ flex: 1, backgroundColor: d.color.canvas, paddingTop: insets.top }}>
+      {/* Brand + close */}
       <View
         style={{
+          paddingHorizontal: d.space.block,
+          paddingTop: d.space.item,
+          paddingBottom: d.space.related,
           flexDirection: 'row',
           alignItems: 'center',
-          gap: theme.spacing.sm,
-          marginHorizontal: theme.spacing.lg,
-          marginTop: theme.spacing.lg,
-          backgroundColor: c.surfaceContainerHigh,
-          borderRadius: theme.m3.shape.full,
-          paddingHorizontal: theme.spacing.md,
-          height: theme.m3.size.searchBar,
+          justifyContent: 'space-between',
+          gap: d.space.related,
         }}>
-        <Ionicons name="search" size={22} color={c.onSurfaceVariant} />
-        <TextInput
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Search settings & tools"
-          placeholderTextColor={c.onSurfaceVariant}
-          autoCorrect={false}
-          style={{ flex: 1, color: c.onSurface, fontFamily: theme.typography.bodyLarge.fontFamily, fontSize: theme.typography.bodyLarge.fontSize, paddingVertical: 0 }}
-        />
-        {search ? (
-          <Pressable onPress={() => setSearch('')} hitSlop={8}>
-            <Ionicons name="close-circle" size={20} color={c.onSurfaceVariant} />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, flex: 1, minWidth: 0 }}>
+          <Image
+            source={theme.mode === 'dark' ? require('../../assets/images/logo-mark-dark.png') : require('../../assets/images/logo-mark-light.png')}
+            style={{ width: 28, height: 28 }}
+            resizeMode="contain"
+          />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <AppText variant="title" style={{ color: d.color.ink }}>
+              Wallnut
+            </AppText>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={1}>
+              {userName ? `Signed for ${userName}` : 'Local-first finance'}
+            </AppText>
+          </View>
+        </View>
+        {onClose ? (
+          <Pressable
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="Close menu"
+            style={({ pressed }) => ({
+              width: d.size.touchTarget,
+              height: d.size.touchTarget,
+              borderRadius: d.shape.input,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: pressed ? d.color.pressed : 'transparent',
+            })}>
+            <Ionicons name="close" size={d.size.iconToolbar} color={d.color.ink} />
           </Pressable>
         ) : null}
       </View>
 
+      {/* Search at top */}
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: d.space.related,
+          marginHorizontal: d.space.block,
+          paddingLeft: d.size.fieldHorizontalInset,
+          paddingRight: d.space.tight,
+          minHeight: 52,
+          backgroundColor: d.color.mutedSurface,
+          borderRadius: d.shape.input,
+          borderWidth: 1,
+          borderColor: d.color.outline,
+        }}>
+        <Ionicons name="search" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+        <TextInput
+          value={search}
+          onChangeText={setSearch}
+          placeholder="Search settings & tools"
+          placeholderTextColor={d.color.mutedInk}
+          autoCorrect={false}
+          accessibilityLabel="Search destinations"
+          style={{
+            flex: 1,
+            paddingVertical: 0,
+            color: d.color.ink,
+            fontFamily: d.type.body.fontFamily,
+            fontSize: d.type.body.fontSize,
+            lineHeight: d.type.body.lineHeight,
+          }}
+        />
+        {search ? (
+          <Pressable
+            onPress={() => setSearch('')}
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+            style={{ width: d.size.touchTarget, height: d.size.touchTarget, alignItems: 'center', justifyContent: 'center' }}>
+            <Ionicons name="close-circle" size={d.size.iconRow} color={d.color.mutedInk} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {/* Net worth summary (plain row, no nested card) */}
+      <Pressable
+        onPress={() => onNavigate({ label: 'Accounts', icon: 'wallet-outline', href: '/accounts', keywords: '' })}
+        accessibilityRole="button"
+        accessibilityLabel={summary ? `Net worth ${money.format(summary.netWorth)}, ${summary.count} accounts` : 'Net worth, tap to manage accounts'}
+        style={({ pressed }) => ({
+          marginHorizontal: d.space.block,
+          marginTop: d.space.related,
+          paddingVertical: d.space.item,
+          minHeight: 56,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: d.space.related,
+          borderBottomWidth: 1,
+          borderBottomColor: d.color.divider,
+          backgroundColor: pressed ? d.color.pressed : 'transparent',
+        })}>
+        <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Net worth
+          </AppText>
+          <AppText variant="metric" style={{ color: d.color.ink }}>
+            {summary ? money.format(summary.netWorth) : '—'}
+          </AppText>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            {summary
+              ? `${summary.count} account${summary.count === 1 ? '' : 's'} · tap to manage`
+              : 'Preparing your summary…'}
+          </AppText>
+        </View>
+        <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} />
+      </Pressable>
+
       <ScrollView
-        style={{ flex: 1, marginTop: theme.spacing.sm }}
-        contentContainerStyle={{ paddingHorizontal: theme.spacing.md, paddingBottom: insets.bottom + theme.spacing.xxl }}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + d.space.section }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled">
         {groups.map((group) => (
-          <View key={group.title} style={{ marginBottom: theme.spacing.md }}>
+          <View key={group.title} style={{ marginTop: d.space.section }}>
             <AppText
-              variant="titleSmall"
-              tone="muted"
-              style={{ marginLeft: theme.spacing.md, marginTop: theme.spacing.sm, marginBottom: theme.spacing.xs }}>
+              variant="section"
+              style={{
+                color: d.color.ink,
+                paddingHorizontal: d.space.block,
+                marginBottom: d.space.related,
+              }}>
               {group.title}
             </AppText>
             {group.items.map((destination) => (
@@ -314,19 +339,28 @@ export function DrawerMenu({
         ))}
 
         {groups.length === 0 ? (
-          <View style={{ alignItems: 'center', padding: theme.spacing.xxl, gap: 6 }}>
-            <Ionicons name="search" size={20} color={c.onSurfaceVariant} />
-            <AppText variant="bodyMedium" tone="muted">
+          <View style={{ alignItems: 'center', padding: d.space.section, gap: d.space.related }}>
+            <Ionicons name="search" size={d.size.iconRow} color={d.color.mutedInk} />
+            <AppText variant="body" style={{ color: d.color.mutedInk, textAlign: 'center' }}>
               Nothing matches “{search}”.
             </AppText>
+            <Pressable
+              onPress={() => setSearch('')}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              style={{ minHeight: d.size.touchTarget, justifyContent: 'center' }}>
+              <AppText variant="action" style={{ color: d.color.primary }}>
+                Clear search
+              </AppText>
+            </Pressable>
           </View>
         ) : null}
 
-        <View style={{ alignItems: 'center', gap: 2, paddingTop: theme.spacing.md }}>
-          <AppText variant="labelSmall" tone="muted">
+        <View style={{ alignItems: 'center', gap: d.space.micro, paddingTop: d.space.section, paddingHorizontal: d.space.block }}>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             Wallnut · v1.0
           </AppText>
-          <AppText variant="labelSmall" tone="muted" style={{ opacity: 0.7 }}>
+          <AppText variant="meta" style={{ color: d.color.mutedInk, textAlign: 'center' }}>
             Your data never leaves this device.
           </AppText>
         </View>
@@ -359,13 +393,9 @@ export function WallnutDrawerContent(props: DrawerContentComponentProps) {
       closeDrawer();
       if (pathname === destination.href) return;
       if (DRAWER_SHELL_ROUTES.has(destination.href)) {
-        // Switch the tab and drop any pushed screens above the shell.
         router.dismissTo(destination.href as never);
         return;
       }
-      // Pushed page (Settings, Accounts, …). `navigate` reuses an existing
-      // instance instead of stacking duplicates; crucially it does NOT replace
-      // the dashboard, so Android back always has somewhere to return to.
       router.navigate(destination.href as never);
     },
     [navigate, closeDrawer, pathname],
@@ -389,42 +419,44 @@ const DrawerRow = React.memo(function DrawerRow({
   theme: Theme;
   onPress: (destination: DrawerDestination) => void;
 }) {
-  const c = theme.m3.color;
-  const tint = focused ? c.onSecondaryContainer : c.onSurfaceVariant;
+  const d = theme.design;
+  const tint = focused ? d.color.onFocal : d.color.mutedInk;
+  const label = focused ? d.color.onFocal : d.color.ink;
+  const detail = focused ? d.color.onFocal : d.color.mutedInk;
   return (
     <Pressable
       onPress={() => onPress(destination)}
-      android_ripple={{ color: theme.colors.ripple }}
       accessibilityRole="button"
-      accessibilityLabel={destination.label}
+      accessibilityLabel={destination.detail ? `${destination.label}, ${destination.detail}` : destination.label}
       accessibilityState={{ selected: focused }}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 14,
-        minHeight: 56,
-        paddingVertical: 8,
-        paddingHorizontal: 16,
-        borderRadius: theme.m3.shape.full,
-        backgroundColor: focused ? c.secondaryContainer : pressed ? theme.colors.pressed : 'transparent',
+        gap: d.size.ledgerRowGap,
+        minHeight: destination.detail ? 64 : 56,
+        paddingVertical: d.space.related,
+        paddingHorizontal: d.space.related,
+        marginHorizontal: d.space.block,
+        borderRadius: d.shape.input,
+        backgroundColor: focused ? d.color.focal : pressed ? d.color.pressed : 'transparent',
       })}>
       <View
         style={{
-          width: 32,
-          height: 32,
-          borderRadius: theme.m3.shape.full,
+          width: d.size.ledgerIcon,
+          height: d.size.ledgerIcon,
+          borderRadius: d.shape.categoryTile,
           alignItems: 'center',
           justifyContent: 'center',
-          backgroundColor: focused ? 'transparent' : c.surfaceContainerHigh,
+          backgroundColor: focused ? hexToRgba(d.color.onFocal, 0.12) : d.color.mutedSurface,
         }}>
-        <Ionicons name={destination.icon} size={22} color={tint} />
+        <Ionicons name={destination.icon} size={d.size.iconRow} color={tint} />
       </View>
-      <View style={{ flex: 1, gap: 1 }}>
-        <AppText variant="titleSmall" style={{ color: focused ? c.onSecondaryContainer : c.onSurface }} numberOfLines={1}>
+      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+        <AppText variant="row" style={{ color: label }} numberOfLines={1}>
           {destination.label}
         </AppText>
         {destination.detail ? (
-          <AppText variant="bodyMedium" style={{ color: focused ? c.onSecondaryContainer : c.onSurfaceVariant, opacity: focused ? 0.8 : 1 }} numberOfLines={1}>
+          <AppText variant="meta" style={{ color: detail }} numberOfLines={1}>
             {destination.detail}
           </AppText>
         ) : null}

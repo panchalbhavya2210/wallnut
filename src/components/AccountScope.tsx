@@ -26,6 +26,7 @@ import type { Account } from '@/db/schema';
  */
 export function AccountScopeRow() {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const selectedId = useUiStore((state) => state.accountScopeId);
   const setScope = useUiStore((state) => state.setAccountScope);
@@ -67,12 +68,13 @@ export function AccountScopeRow() {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: theme.spacing.sm, paddingRight: theme.spacing.sm }}>
+        style={{ height: 48 }}
+        contentContainerStyle={{ gap: theme.design.size.chipGap, paddingRight: theme.design.space.related, alignItems: 'center' }}>
         {accounts.length > 0 ? (
           <ScopePill
             label="All accounts"
             balance={money.format(combinedBalance, { decimals: 0 })}
-            tone={theme.colors.accent.base}
+            tone={theme.design.color.primary}
             icon="wallet-outline"
             selected={selectedId === null}
             onPress={() => setScope(null)}
@@ -84,7 +86,7 @@ export function AccountScopeRow() {
             key={account.id}
             label={account.name}
             balance={money.format(account.currentBalance, { decimals: 0 })}
-            tone={account.color ?? theme.colors.accent.base}
+            tone={account.color ?? theme.design.color.primary}
             liability={account.currentBalance < 0}
             selected={selectedId === account.id}
             onPress={() => setScope(account.id)}
@@ -95,20 +97,20 @@ export function AccountScopeRow() {
           onPress={() => openEditor(null)}
           accessibilityRole="button"
           accessibilityLabel="Add account"
-          android_ripple={{ color: theme.colors.ripple }}
           style={({ pressed }) => ({
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 6,
-            paddingHorizontal: theme.spacing.md,
-            borderRadius: theme.radius.lg,
+            gap: theme.design.space.tight,
+            height: 48,
+            paddingHorizontal: theme.design.space.item,
+            borderRadius: theme.design.shape.chip,
             borderWidth: 1,
             borderStyle: 'dashed',
-            borderColor: theme.colors.borderStrong,
-            backgroundColor: pressed ? theme.colors.pressed : 'transparent',
+            borderColor: theme.design.color.outline,
+            backgroundColor: pressed ? theme.design.color.pressed : 'transparent',
           })}>
-          <Ionicons name="add" size={16} color={theme.colors.textSecondary} />
-          <AppText variant="captionMedium" tone="secondary">
+          <Ionicons name="add" size={theme.design.size.iconInline} color={theme.design.color.mutedInk} />
+          <AppText variant="action" style={{ color: theme.design.color.mutedInk }}>
             Add account
           </AppText>
         </Pressable>
@@ -119,7 +121,7 @@ export function AccountScopeRow() {
         visible={Boolean(actionAccount)}
         onClose={() => setActionAccount(null)}
         title={actionAccount?.name ?? ''}>
-        <View style={{ gap: 2, paddingBottom: theme.spacing.sm }}>
+        <View style={{ gap: d.space.micro, paddingBottom: d.space.related }}>
           <ListRow
             title="Open account"
             subtitle="History, statements and reconcile"
@@ -186,7 +188,7 @@ function ScopePill({
   onLongPress?: () => void;
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
   return (
     <Pressable
       onPress={onPress}
@@ -196,36 +198,33 @@ function ScopePill({
       accessibilityLabel={`${label}, ${balance}`}
       accessibilityHint={onLongPress ? 'Long-press for account actions' : undefined}
       accessibilityState={selected ? { selected: true } : {}}
-      android_ripple={{ color: theme.colors.ripple }}
       style={({ pressed }) => ({
-        paddingHorizontal: theme.spacing.md,
-        paddingVertical: theme.spacing.sm,
-        minWidth: 104,
-        maxWidth: 190,
-        borderRadius: theme.m3.shape.medium,
-        backgroundColor: selected ? c.secondaryContainer : c.surfaceContainerHigh,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: d.space.related,
+        height: 48,
+        paddingHorizontal: d.space.item,
+        borderRadius: d.shape.chip,
+        backgroundColor: selected ? d.color.focal : d.color.surface,
         borderWidth: 1,
-        borderColor: selected ? c.secondaryContainer : c.outlineVariant,
-        gap: 2,
-        opacity: pressed ? 0.85 : 1,
+        borderColor: selected ? d.color.primary : d.color.outline,
+        opacity: pressed ? 0.78 : 1,
       })}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        {icon ? (
-          <Ionicons name={icon} size={14} color={selected ? c.onSecondaryContainer : tone} />
-        ) : (
-          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: tone }} />
-        )}
-        <AppText
-          variant="labelMedium"
-          numberOfLines={1}
-          style={{ color: selected ? c.onSecondaryContainer : c.onSurfaceVariant, flexShrink: 1 }}>
-          {label}
-        </AppText>
-      </View>
+      {icon ? (
+        <Ionicons name={icon} size={d.size.iconInline} color={selected ? d.color.onFocal : tone} />
+      ) : (
+        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: tone }} />
+      )}
       <AppText
-        variant="numericSmall"
+        variant="action"
         numberOfLines={1}
-        style={{ color: selected ? c.onSecondaryContainer : liability ? c.error : c.onSurface }}>
+        style={{ color: selected ? d.color.onFocal : d.color.ink, maxWidth: 120 }}>
+        {label}
+      </AppText>
+      <AppText
+        variant="money"
+        numberOfLines={1}
+        style={{ color: selected ? d.color.onFocal : liability ? d.color.expense : d.color.ink }}>
         {balance}
       </AppText>
     </Pressable>

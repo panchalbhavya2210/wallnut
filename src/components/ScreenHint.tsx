@@ -11,10 +11,11 @@ import { AppText } from './ui/text';
  *
  * Shown once per screen/feature (dismissal is stored in settings), it says what
  * the screen is for and what the user can actually do there — the in-app
- * equivalent of onboarding, without a modal parade.
+ * equivalent of onboarding, without a modal parade. Uses the focal tint role.
  */
 export function ScreenHint({ id, message }: { id: string; message: string }) {
   const theme = useTheme();
+  const d = theme.design;
   const dismissed = useSettingsStore((state) => state.hints.dismissed);
   const update = useSettingsStore((state) => state.update);
   if (dismissed.includes(id)) return null;
@@ -24,21 +25,31 @@ export function ScreenHint({ id, message }: { id: string; message: string }) {
       style={{
         flexDirection: 'row',
         alignItems: 'flex-start',
-        gap: theme.spacing.sm,
-        padding: theme.spacing.lg,
-        borderRadius: theme.m3.shape.large,
-        backgroundColor: theme.m3.color.tertiaryContainer,
-        marginBottom: theme.spacing.lg,
+        gap: d.space.item,
+        paddingLeft: d.space.block,
+        paddingVertical: d.space.item,
+        paddingRight: d.space.tight,
+        borderRadius: d.shape.panel,
+        backgroundColor: d.color.focal,
+        marginBottom: d.space.section,
       }}>
-      <Ionicons name="bulb-outline" size={18} color={theme.m3.color.onTertiaryContainer} style={{ marginTop: 1 }} />
-      <AppText variant="bodyMedium" style={{ flex: 1, color: theme.m3.color.onTertiaryContainer }}>
+      <Ionicons name="bulb-outline" size={d.size.iconInline} color={d.color.onFocal} style={{ marginTop: 3 }} />
+      <AppText variant="body" style={{ flex: 1, color: d.color.onFocal }}>
         {message}
       </AppText>
       <Pressable
         onPress={() => update('hints', { dismissed: [...useSettingsStore.getState().hints.dismissed, id] })}
-        hitSlop={10}
-        accessibilityLabel="Dismiss hint">
-        <Ionicons name="close" size={18} color={theme.m3.color.onTertiaryContainer} />
+        accessibilityRole="button"
+        accessibilityLabel="Dismiss hint"
+        style={({ pressed }) => ({
+          width: d.size.touchTarget,
+          height: d.size.touchTarget,
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderRadius: d.shape.input,
+          backgroundColor: pressed ? d.color.ripple : 'transparent',
+        })}>
+        <Ionicons name="close" size={d.size.iconRow} color={d.color.onFocal} />
       </Pressable>
     </View>
   );

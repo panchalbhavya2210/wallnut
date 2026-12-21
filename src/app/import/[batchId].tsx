@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, IconName, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { Divider, ScrollScreen, ScreenHeader, type IconName } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { Button, Chip } from '@/components/ui/controls';
+import { Button, Chip, IconButton } from '@/components/ui/controls';
+import { StatusLabel } from '@/components/ui/primitives';
 import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
 import { BottomSheet, DatePickerSheet, Field, PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
@@ -25,15 +27,14 @@ import type { ImportDraft } from '@/db/schema';
 import { formatDayMonth } from '@/utils/date';
 
 /**
- * Statement review — the step between a file and the ledger.
- *
- * One card per staged draft: date, the bank's raw text, best-effort merchant,
- * amount, suggested category (explained as "from your rule" when merchant
- * memory provided it), a note prompt, skip and Later. Nothing was written when
- * the file was read; only the rows confirmed here reach the ledger.
+ * Statement review — DESIGN.md §08 Wizard template: step and purpose →
+ * decision → consequences → next action. One row per staged draft; nothing
+ * reaches the ledger until the user confirms it here.
  */
 export default function ImportReviewScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const params = useLocalSearchParams<{ batchId: string }>();
   const batchId = typeof params.batchId === 'string' ? params.batchId : '';
 
@@ -52,8 +53,7 @@ export default function ImportReviewScreen() {
   const drafts = useMemo(() => query.data?.bundle?.drafts ?? [], [query.data?.bundle?.drafts]);
   const categories = useMemo(() => query.data?.categories ?? [], [query.data?.categories]);
 
-  const isIncluded = (draft: ImportDraft): boolean =>
-    overrides[draft.id] ?? !draft.duplicateOf;
+  const isIncluded = (draft: ImportDraft): boolean => overrides[draft.id] ?? !draft.duplicateOf;
 
   const included = useMemo(
     () => drafts.filter((draft) => draft.status === 'pending' && (overrides[draft.id] ?? !draft.duplicateOf)),
@@ -62,6 +62,7 @@ export default function ImportReviewScreen() {
   const pendingCount = drafts.filter((draft) => draft.status === 'pending').length;
   const resolvedCount = drafts.filter((draft) => draft.status !== 'pending').length;
   const duplicatesSkipped = drafts.filter((draft) => draft.status === 'pending' && draft.duplicateOf && !isIncluded(draft)).length;
+  const pendingDuplicates = drafts.filter((draft) => draft.status === 'pending' && draft.duplicateOf).length;
   const categoryById = useMemo(() => new Map(categories.map((category) => [category.id, category])), [categories]);
 
   const refresh = query.refresh;
@@ -169,7 +170,7 @@ export default function ImportReviewScreen() {
     return (
       <ScrollScreen>
         <ScreenHeader title="Review transactions" subtitle="Opening the staged rows…" />
-        <LoadingBlock />
+        <LoadingBlock label="Loading staged rows…" />
       </ScrollScreen>
     );
   }
@@ -188,7 +189,6 @@ export default function ImportReviewScreen() {
       <ScrollScreen>
         <ScreenHeader title="Review transactions" />
         <EmptyState
-          icon="checkmark-done-outline"
           title="This import is finished"
           message="There is nothing left to review — the batch was completed or deleted. Your ledger only received the rows you confirmed."
           actionLabel="Back"
@@ -201,7 +201,19 @@ export default function ImportReviewScreen() {
   const subtitle =
     bundle.batch.status === 'committed'
       ? 'Import complete'
-      : `${resolvedCount} of ${drafts.length} reviewed · nothing is in your ledger yet`;
+      : drafts.length > 0
+        ? `${resolvedCount} of ${drafts.length} reviewed`
+        : 'Nothing left to review';
+
+  const stats: { label: string; value: number }[] = [
+    { label: 'Staged', value: drafts.length },
+    { label: 'Possible duplicates', value: bundle.batch.duplicateRows },
+    { label: 'Invalid skipped', value: bundle.batch.invalidRows },
+  ];
+  if (bundle.batch.confirmedRows > 0) stats.push({ label: 'Saved', value: bundle.batch.confirmedRows });
+  if (bundle.batch.skippedRows > 0) stats.push({ label: 'Skipped', value: bundle.batch.skippedRows });
+
+  const sourceLabel = bundle.batch.fileName ?? `a ${bundle.batch.source} file`;
 
   return (
     <ScrollScreen>
@@ -209,133 +221,123 @@ export default function ImportReviewScreen() {
 
       {drafts.length === 0 ? (
         <EmptyState
-          icon="checkmark-circle-outline"
           title="Import complete"
-          message={`${bundle.batch.confirmedRows} transaction${bundle.batch.confirmedRows === 1 ? '' : 's'} added · ${bundle.batch.skippedRows} skipped. The staged statement data has been deleted.`}
+          message={`${bundle.batch.confirmedRows} saved · ${bundle.batch.skippedRows} skipped · ${bundle.batch.invalidRows} invalid skipped. The staged statement data has been deleted.`}
           actionLabel="Back"
           onAction={leave}
         />
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          <Row gap="sm">
-            <StatPill label="Waiting" value={pendingCount} tone="accent" />
-            <StatPill label="Duplicates" value={bundle.batch.duplicateRows} tone="warning" />
-            <StatPill label="Unreadable" value={bundle.batch.invalidRows} tone="negative" />
-          </Row>
+        <View style={{ gap: layout.sectionGap }}>
+          {/* Summary counts */}
+          <View style={{ gap: d.space.item }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.section }}>
+              {stats.map((stat) => (
+                <View key={stat.label} style={{ flexGrow: 1, flexBasis: 84, gap: d.space.micro }}>
+                  <AppText variant="metric" style={{ color: d.color.ink }}>
+                    {stat.value}
+                  </AppText>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                    {stat.label}
+                  </AppText>
+                </View>
+              ))}
+            </View>
+          </View>
 
           <InfoBanner
-            message={`These rows came from ${bundle.batch.fileName ?? `a ${bundle.batch.source.toUpperCase()} file`}. Confirm only what belongs in your ledger — duplicates are detected by fingerprint and left unchecked.`}
+            title={
+              bundle.batch.confirmedRows > 0
+                ? `${bundle.batch.confirmedRows} transaction${bundle.batch.confirmedRows === 1 ? '' : 's'} saved so far`
+                : 'No records saved yet'
+            }
+            message={
+              bundle.batch.confirmedRows > 0
+                ? `${pendingCount} staged row${pendingCount === 1 ? '' : 's'} still waiting for a decision. Rows you skip or leave unchecked stay out of your ledger.`
+                : `Rows from ${sourceLabel} are staged on this device. No records saved yet — only the rows you confirm are written to your ledger; possible duplicates are left unchecked by default.`
+            }
           />
 
-          {duplicatesSkipped > 0 ? (
-            <Row justify="space-between">
-              <AppText variant="caption" tone="muted">
-                {duplicatesSkipped} possible duplicate{duplicatesSkipped === 1 ? '' : 's'} skipped
-              </AppText>
-              <AppText variant="captionMedium" tone="accent" onPress={skipAllDuplicates}>
-                Clear them
-              </AppText>
-            </Row>
-          ) : null}
-
-          <View style={{ gap: theme.spacing.md }}>
-            {drafts.map((draft) => {
-              const checked = isIncluded(draft);
+          {/* Staged rows */}
+          <View>
+            {drafts.map((draft, index) => {
+              const checked = draft.status === 'pending' ? isIncluded(draft) : draft.status === 'confirmed';
               const category = (draft.categoryId ?? draft.suggestedCategoryId)
                 ? categoryById.get(draft.categoryId ?? draft.suggestedCategoryId ?? '')
                 : null;
               const isSuggestionOnly = !draft.categoryId && Boolean(draft.suggestedCategoryId);
               return (
-                <Pressable
-                  key={draft.id}
-                  onPress={() => !busy && setOverrides((current) => ({ ...current, [draft.id]: !checked }))}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked }}
-                  style={({ pressed }) => ({
-                    backgroundColor: theme.colors.surface,
-                    borderRadius: theme.radius.lg,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: checked ? theme.colors.accent.base : theme.colors.border,
-                    opacity: draft.status === 'pending' ? 1 : 0.55,
-                    padding: theme.spacing.md,
-                    flexDirection: 'row',
-                    gap: theme.spacing.md,
-                    alignItems: 'flex-start',
-                    ...(pressed ? { backgroundColor: theme.colors.pressed } : null),
-                  })}>
-                  <Ionicons
-                    name={checked ? 'checkmark-circle' : 'ellipse-outline'}
-                    size={24}
-                    color={checked ? theme.colors.accent.base : theme.colors.muted}
-                    style={{ marginTop: 2 }}
+                <React.Fragment key={draft.id}>
+                  {index > 0 ? <Divider /> : null}
+                  <DraftRow
+                    draft={draft}
+                    checked={checked}
+                    categoryName={category?.name ?? 'Uncategorised'}
+                    isSuggestionOnly={isSuggestionOnly}
+                    busy={busy}
+                    onToggle={() => {
+                      if (busy) return;
+                      setOverrides((current) => ({ ...current, [draft.id]: !checked }));
+                    }}
+                    onEdit={() => {
+                      if (!busy) setEditing(draft);
+                    }}
                   />
-                  <View style={{ flex: 1, gap: 3 }}>
-                    <Row justify="space-between">
-                      <AppText variant="bodyMedium" numberOfLines={1} style={{ flex: 1 }}>
-                        {draft.merchant || draft.rawDescription || 'Statement row'}
-                      </AppText>
-                      {draft.amount !== null ? (
-                        <MoneyText amount={draft.amount} variant="numericSmall" tone="neutral" />
-                      ) : null}
-                    </Row>
-                    <AppText variant="caption" tone="muted" numberOfLines={1}>
-                      {draft.date ? formatDayMonth(new Date(draft.date)) : 'No date'}
-                      {category ? ` · ${category.name}` : ' · Uncategorised'}
-                      {draft.merchant && draft.rawDescription && draft.rawDescription !== draft.merchant
-                        ? ` · “${draft.rawDescription}”`
-                        : ''}
-                    </AppText>
-                    <Row gap="sm" wrap style={{ marginTop: 2 }}>
-                      {draft.status !== 'pending' ? (
-                        <Chip label={draft.status === 'confirmed' ? 'Saved' : 'Skipped'} selected={draft.status === 'confirmed'} />
-                      ) : null}
-                      {draft.duplicateOf ? <Chip label="Possible duplicate" /> : null}
-                      {isSuggestionOnly && draft.suggestedRuleName ? (
-                        <Chip label={`From “${draft.suggestedRuleName}”`} />
-                      ) : null}
-                    </Row>
-                  </View>
-                  {draft.status === 'pending' ? (
-                    <Pressable
-                      onPress={() => setEditing(draft)}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel="Edit this row"
-                      style={{ padding: 2 }}>
-                      <Ionicons name="create-outline" size={18} color={theme.colors.textSecondary} />
-                    </Pressable>
-                  ) : null}
-                </Pressable>
+                </React.Fragment>
               );
             })}
           </View>
 
-          <View style={{ gap: theme.spacing.sm }}>
+          {/* Footer actions */}
+          <View style={{ gap: d.space.item }}>
             <Button
               label={
                 included.length === 0
                   ? 'Nothing selected'
                   : `Add ${included.length} transaction${included.length === 1 ? '' : 's'}`
               }
-              size="lg"
               fullWidth
               loading={busy}
               disabled={included.length === 0}
               onPress={() => void confirmSelected()}
             />
-            <AppText variant="caption" tone="muted" style={{ textAlign: 'center' }}>
+            <AppText variant="meta" style={{ color: d.color.mutedInk, textAlign: 'center' }}>
               {duplicatesSkipped > 0
-                ? `${duplicatesSkipped} possible duplicate${duplicatesSkipped === 1 ? '' : 's'} will be left out`
-                : 'Only the checked rows are written — the staged statement data is deleted afterwards'}
+                ? `${duplicatesSkipped} possible duplicate${duplicatesSkipped === 1 ? '' : 's'} will be left out.`
+                : 'Only the checked rows are written — the staged statement data is deleted afterwards.'}
             </AppText>
-            <Row justify="center" gap="lg">
-              <AppText variant="captionMedium" tone="accent" onPress={leave}>
-                Later
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
+              {pendingDuplicates > 0 ? (
+                <Button
+                  label="Clear duplicates"
+                  variant="secondary"
+                  disabled={busy}
+                  onPress={() => void skipAllDuplicates()}
+                  style={{ flexGrow: 1, flexBasis: 140 }}
+                />
+              ) : null}
+              <Button
+                label="Later"
+                variant="secondary"
+                disabled={busy}
+                onPress={leave}
+                style={{ flexGrow: 1, flexBasis: 140 }}
+              />
+            </View>
+
+            <View style={{ marginTop: d.space.related, gap: d.space.related }}>
+              <Divider />
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Abandoning deletes every staged row and its statement data. Nothing has reached your ledger.
               </AppText>
-              <AppText variant="captionMedium" tone="negative" onPress={() => void abandon()}>
-                Abandon import
-              </AppText>
-            </Row>
+              <Button
+                label="Abandon import"
+                variant="danger"
+                fullWidth
+                disabled={busy}
+                onPress={() => void abandon()}
+              />
+            </View>
           </View>
         </View>
       )}
@@ -398,7 +400,142 @@ export default function ImportReviewScreen() {
   );
 }
 
-/* ------------------------------ Draft edit sheet ----------------------------- */
+/* -------------------------------- Draft row -------------------------------- */
+
+function DraftRow({
+  draft,
+  checked,
+  categoryName,
+  isSuggestionOnly,
+  busy,
+  onToggle,
+  onEdit,
+}: {
+  draft: ImportDraft;
+  checked: boolean;
+  categoryName: string;
+  isSuggestionOnly: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  onEdit: () => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  const pending = draft.status === 'pending';
+  const title = draft.merchant || draft.rawDescription || 'Statement row';
+  const dateLabel = draft.date ? formatDayMonth(new Date(draft.date)) : 'No date';
+  const showRaw = Boolean(draft.merchant && draft.rawDescription && draft.rawDescription !== draft.merchant);
+
+  const checkboxLabel = checked
+    ? `Included: ${title}. Leave this row out of the import`
+    : pending
+      ? `Left out: ${title}. Include this row in the import`
+      : `Not included: ${title}`;
+
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: d.space.tight,
+        opacity: pending ? 1 : 0.65,
+      }}>
+      <Pressable
+        onPress={onToggle}
+        disabled={!pending || busy}
+        accessibilityRole="checkbox"
+        accessibilityLabel={checkboxLabel}
+        accessibilityState={{ checked, disabled: !pending || busy }}
+        style={({ pressed }) => ({
+          width: d.size.touchTarget,
+          height: d.size.touchTarget,
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderRadius: d.shape.input,
+          backgroundColor: pressed ? d.color.pressed : 'transparent',
+        })}>
+        <Ionicons
+          name={checked ? 'checkbox-outline' : 'square-outline'}
+          size={d.size.iconToolbar}
+          color={checked ? d.color.primary : d.color.mutedInk}
+          accessible={false}
+        />
+      </Pressable>
+
+      <Pressable
+        onPress={onEdit}
+        disabled={!pending || busy}
+        accessibilityRole="button"
+        accessibilityLabel={pending ? `Edit ${title}` : title}
+        accessibilityState={{ disabled: !pending || busy }}
+        style={({ pressed }) => ({
+          flex: 1,
+          minWidth: 0,
+          gap: d.space.tight,
+          paddingVertical: d.space.item,
+          borderRadius: d.shape.input,
+          backgroundColor: pressed ? d.color.pressed : 'transparent',
+        })}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: d.space.related }}>
+          <AppText variant="row" style={{ color: d.color.ink, flexGrow: 1, flexBasis: 120, minWidth: 0 }}>
+            {title}
+          </AppText>
+          {draft.amount !== null ? (
+            <MoneyText
+              amount={draft.amount}
+              variant="money"
+              tone="neutral"
+              style={{ marginLeft: 'auto', textAlign: 'right', flexShrink: 1 }}
+            />
+          ) : (
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              No amount
+            </AppText>
+          )}
+        </View>
+
+        {showRaw ? (
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Statement text: “{draft.rawDescription}”
+          </AppText>
+        ) : null}
+
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {dateLabel} · {categoryName}
+        </AppText>
+
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.space.related }}>
+          {!pending ? (
+            <StatusLabel
+              label={draft.status === 'confirmed' ? 'Saved' : 'Skipped'}
+              tone={draft.status === 'confirmed' ? 'positive' : 'neutral'}
+            />
+          ) : null}
+          {pending && !checked ? <StatusLabel label="Left out" tone="neutral" /> : null}
+          {draft.duplicateOf ? (
+            <StatusLabel label="Possible duplicate" tone="warning" icon="alert-circle-outline" />
+          ) : null}
+          {isSuggestionOnly && draft.suggestedRuleName ? (
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              From your saved rule “{draft.suggestedRuleName}”
+            </AppText>
+          ) : null}
+        </View>
+      </Pressable>
+
+      {pending ? (
+        <IconButton
+          icon="create-outline"
+          onPress={onEdit}
+          disabled={busy}
+          accessibilityLabel={`Edit ${title}`}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/* ------------------------------ Draft edit sheet --------------------------- */
 
 function DraftEditSheet({
   draft,
@@ -423,6 +560,7 @@ function DraftEditSheet({
   busy: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [merchant, setMerchant] = useState(draft.merchant ?? '');
   const [notes, setNotes] = useState(draft.notes ?? '');
   const [type, setType] = useState<'expense' | 'income' | 'refund' | 'adjustment'>(
@@ -431,120 +569,158 @@ function DraftEditSheet({
   const [remember, setRemember] = useState(false);
 
   const rememberable = Boolean(draft.merchant) && Boolean(draft.categoryId ?? draft.suggestedCategoryId);
+  const dateLabel = draft.date ? formatDayMonth(new Date(draft.date)) : 'No date';
 
   return (
-    <BottomSheet visible onClose={onClose} title="Edit this row" footer={
-      <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
-        <Button label="Skip row" variant="secondary" onPress={onSkip} style={{ flex: 1 }} />
-        <Button
-          label="Save changes"
-          loading={busy}
-          style={{ flex: 2 }}
-          onPress={() =>
-            onSubmit(
-              {
-                merchant: merchant.trim() || null,
-                notes: notes.trim() || null,
-                type,
-                categoryId: draft.categoryId ?? draft.suggestedCategoryId ?? null,
-                date: draft.date ?? undefined,
-              },
-              remember,
-            )
-          }
-        />
-      </View>
-    }>
-      <View style={{ gap: theme.spacing.lg, paddingBottom: theme.spacing.sm }}>
+    <BottomSheet
+      visible
+      onClose={onClose}
+      title="Edit this row"
+      footer={
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
+          <Button
+            label="Skip row"
+            variant="secondary"
+            disabled={busy}
+            onPress={onSkip}
+            style={{ flexGrow: 1, flexBasis: 120 }}
+          />
+          <Button
+            label="Save changes"
+            loading={busy}
+            style={{ flexGrow: 2, flexBasis: 160 }}
+            onPress={() =>
+              onSubmit(
+                {
+                  merchant: merchant.trim() || null,
+                  notes: notes.trim() || null,
+                  type,
+                  categoryId: draft.categoryId ?? draft.suggestedCategoryId ?? null,
+                  date: draft.date ?? undefined,
+                },
+                remember,
+              )
+            }
+          />
+        </View>
+      }>
+      <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>
         {draft.rawDescription ? (
-          <AppText variant="caption" tone="muted" numberOfLines={2}>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             Statement text: “{draft.rawDescription}”
           </AppText>
         ) : null}
 
         <Field label="Merchant" value={merchant} onChangeText={setMerchant} placeholder="Merchant name" />
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="label" tone="muted">
-            TYPE
+        <View style={{ gap: d.space.tight }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Type
           </AppText>
-          <Row gap="sm">
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
             {(['expense', 'income', 'refund'] as const).map((option) => (
-              <Chip key={option} label={option === 'expense' ? 'Expense' : option === 'income' ? 'Income' : 'Refund'} selected={type === option} onPress={() => setType(option)} />
+              <Chip
+                key={option}
+                label={option === 'expense' ? 'Expense' : option === 'income' ? 'Income' : 'Refund'}
+                selected={type === option}
+                onPress={() => setType(option)}
+              />
             ))}
-          </Row>
+          </View>
         </View>
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="label" tone="muted">
-            DATE
+        <View style={{ gap: d.space.tight }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Date
           </AppText>
-          <Row justify="space-between">
-            <AppText variant="bodyMedium">{draft.date ? formatDayMonth(new Date(draft.date)) : 'No date'}</AppText>
-            <AppText variant="captionMedium" tone="accent" onPress={onPickDate}>
+          <Pressable
+            onPress={onPickDate}
+            accessibilityRole="button"
+            accessibilityLabel={`Date: ${dateLabel}. Change date`}
+            style={({ pressed }) => ({
+              minHeight: d.size.touchTarget,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: d.space.related,
+              paddingHorizontal: d.size.fieldHorizontalInset,
+              borderRadius: d.shape.input,
+              borderWidth: 1,
+              borderColor: d.color.outline,
+              backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+            })}>
+            <AppText variant="body" style={{ color: d.color.ink }}>
+              {dateLabel}
+            </AppText>
+            <AppText variant="action" style={{ color: d.color.primary }}>
               Change
             </AppText>
-          </Row>
+          </Pressable>
         </View>
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="label" tone="muted">
-            CATEGORY
+        <View style={{ gap: d.space.tight }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Category
           </AppText>
-          <Row justify="space-between">
-            <AppText variant="bodyMedium">{categoryName}</AppText>
-            <AppText variant="captionMedium" tone="accent" onPress={onPickCategory}>
+          <Pressable
+            onPress={onPickCategory}
+            accessibilityRole="button"
+            accessibilityLabel={`Category: ${categoryName}. Change category`}
+            style={({ pressed }) => ({
+              minHeight: d.size.touchTarget,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: d.space.related,
+              paddingHorizontal: d.size.fieldHorizontalInset,
+              borderRadius: d.shape.input,
+              borderWidth: 1,
+              borderColor: d.color.outline,
+              backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+            })}>
+            <AppText variant="body" style={{ color: d.color.ink, flex: 1 }} numberOfLines={2}>
+              {categoryName}
+            </AppText>
+            <AppText variant="action" style={{ color: d.color.primary }}>
               Change
             </AppText>
-          </Row>
+          </Pressable>
         </View>
 
         <Field label="Note (optional)" value={notes} onChangeText={setNotes} placeholder="Add context for later" />
 
         {rememberable ? (
-          <Pressable onPress={() => setRemember((value) => !value)} accessibilityRole="checkbox" accessibilityState={{ checked: remember }}>
-            <Card style={{ borderColor: remember ? theme.colors.accent.base : theme.colors.border }}>
-              <Row gap="sm">
-                <Ionicons name={remember ? 'checkbox-outline' : 'square-outline'} size={20} color={remember ? theme.colors.accent.base : theme.colors.muted} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <AppText variant="bodySmall">Always suggest this category</AppText>
-                  <AppText variant="caption" tone="muted">
-                    Saves a rule for “{draft.merchant}” — future imports preselect it and say where it came from. It never applies silently.
-                  </AppText>
-                </View>
-              </Row>
-            </Card>
+          <Pressable
+            onPress={() => setRemember((value) => !value)}
+            accessibilityRole="checkbox"
+            accessibilityLabel="Always suggest this category"
+            accessibilityState={{ checked: remember }}
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              gap: d.space.item,
+              minHeight: d.size.touchTarget,
+              padding: d.space.item,
+              borderRadius: d.shape.input,
+              backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+            })}>
+            <Ionicons
+              name={remember ? 'checkbox-outline' : 'square-outline'}
+              size={d.size.iconToolbar}
+              color={remember ? d.color.primary : d.color.mutedInk}
+              accessible={false}
+            />
+            <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                Always suggest this category
+              </AppText>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Saves a rule for “{draft.merchant}” — future imports preselect it and say where it came from. It never applies silently.
+              </AppText>
+            </View>
           </Pressable>
         ) : null}
       </View>
     </BottomSheet>
-  );
-}
-
-/* --------------------------------- Small UI --------------------------------- */
-
-function StatPill({ label, value, tone }: { label: string; value: number; tone: 'accent' | 'warning' | 'negative' }) {
-  const theme = useTheme();
-  const color =
-    tone === 'accent' ? theme.colors.accent.base : tone === 'warning' ? theme.colors.warning : theme.colors.negative;
-  return (
-    <View
-      style={{
-        flex: 1,
-        padding: theme.spacing.md,
-        borderRadius: theme.radius.md,
-        backgroundColor: `${color}14`,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: `${color}44`,
-        alignItems: 'center',
-        gap: 2,
-      }}>
-      <AppText variant="numericSmall" style={{ color }}>
-        {value}
-      </AppText>
-      <AppText variant="caption" tone="muted">
-        {label}
-      </AppText>
-    </View>
   );
 }

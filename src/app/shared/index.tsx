@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 
 import { useTheme } from '@/theme/theme';
-import { Card, ListGroup, ListRow, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { IconName, ListGroup, ListRow, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { MetricPanel, LedgerRow } from '@/components/ui/primitives';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, IconButton } from '@/components/ui/controls';
 import { EmptyState, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
@@ -18,6 +20,7 @@ import { formatDayMonth } from '@/utils/date';
 /** Shared expenses — groups, balances and recent splits in one place. */
 export default function SharedExpensesScreen() {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const query = useQuery(() => getSharedOverview(), []);
   const data = query.data;
@@ -35,18 +38,19 @@ export default function SharedExpensesScreen() {
             'When you pay ₹4,000 for a dinner where your share is ₹1,000, Wallnut records ₹1,000 as your spending and ₹3,000 as money owed to you. The cash account still drops by ₹4,000.',
         }}
         right={
-          <Row gap="xs">
-            <IconButton icon="add" onPress={() => router.push('/shared/expense/new' as never)} accessibilityLabel="New shared expense" />
-          </Row>
+          <IconButton
+            icon="add"
+            onPress={() => router.push('/shared/expense/new' as never)}
+            accessibilityLabel="New shared expense"
+          />
         }
       />
 
       {query.loading && !data ? (
-        <LoadingBlock label="Loading…" />
+        <LoadingBlock label="Loading shared expenses…" />
       ) : !data || (data.expenseCount === 0 && data.groups.length === 0) ? (
-        <View style={{ gap: theme.spacing.lg }}>
+        <View style={{ gap: d.space.section }}>
           <EmptyState
-            icon="people-circle-outline"
             title="No shared expenses yet"
             message="Split a trip, a dinner or the rent. Your share counts as spending; the rest becomes money owed."
             actionLabel="Create a shared expense"
@@ -63,71 +67,137 @@ export default function SharedExpensesScreen() {
           />
         </View>
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          <Card>
-            <Row justify="space-between">
-              <View style={{ flex: 1 }}>
-                <AppText variant="label" tone="muted">
-                  YOU ARE OWED
-                </AppText>
-                <MoneyText amount={data.theyOweYou} variant="numericMedium" tone="positive" style={{ marginTop: 4 }} />
+        <View style={{ gap: d.space.section }}>
+          <MetricPanel
+            variant="focal"
+            label="Net position"
+            value={
+              <MoneyText
+                amount={data.net}
+                variant="display"
+                tone="neutral"
+                showSign={data.net !== 0}
+                style={{ color: d.color.onFocal }}
+              />
+            }
+            qualifier={
+              data.net > 0 ? 'You are owed overall' : data.net < 0 ? 'You owe overall' : 'All settled up'
+            }
+            supporting={
+              <View style={{ gap: d.space.related }}>
+                <View style={{ gap: d.space.related }}>
+                  <Row justify="space-between" align="center">
+                    <AppText variant="body" style={{ color: d.color.onFocal }}>
+                      Owed to you
+                    </AppText>
+                    <MoneyText
+                      amount={data.theyOweYou}
+                      variant="money"
+                      tone="neutral"
+                      showSign={false}
+                      style={{ color: d.color.onFocal }}
+                    />
+                  </Row>
+                  <Row justify="space-between" align="center">
+                    <AppText variant="body" style={{ color: d.color.onFocal }}>
+                      You owe
+                    </AppText>
+                    <MoneyText
+                      amount={data.youOwe}
+                      variant="money"
+                      tone="neutral"
+                      showSign={false}
+                      style={{ color: d.color.onFocal }}
+                    />
+                  </Row>
+                </View>
+                <View
+                  style={{
+                    height: StyleSheet.hairlineWidth,
+                    backgroundColor: hexToRgba(d.color.onFocal, 0.22),
+                  }}
+                />
+                <View style={{ gap: d.space.tight }}>
+                  <Row justify="space-between" align="center">
+                    <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                      Shared expenses
+                    </AppText>
+                    <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                      {`${data.expenseCount} bill${data.expenseCount === 1 ? '' : 's'}`}
+                    </AppText>
+                  </Row>
+                  <Row justify="space-between" align="center">
+                    <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                      Total bills
+                    </AppText>
+                    <MoneyText
+                      amount={data.totalSpent}
+                      variant="money"
+                      tone="neutral"
+                      showSign={false}
+                      style={{ color: d.color.onFocal }}
+                    />
+                  </Row>
+                  <Row justify="space-between" align="center">
+                    <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                      Your share
+                    </AppText>
+                    <MoneyText
+                      amount={data.yourShare}
+                      variant="money"
+                      tone="neutral"
+                      showSign={false}
+                      style={{ color: d.color.onFocal }}
+                    />
+                  </Row>
+                  <Row justify="space-between" align="center">
+                    <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                      You paid
+                    </AppText>
+                    <MoneyText
+                      amount={data.youPaid}
+                      variant="money"
+                      tone="neutral"
+                      showSign={false}
+                      style={{ color: d.color.onFocal }}
+                    />
+                  </Row>
+                </View>
               </View>
-              <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                <AppText variant="label" tone="muted">
-                  YOU OWE
-                </AppText>
-                <MoneyText amount={data.youOwe} variant="numericMedium" tone="negative" style={{ marginTop: 4 }} />
-              </View>
-            </Row>
-            <View
-              style={{
-                marginTop: theme.spacing.md,
-                paddingTop: theme.spacing.md,
-                borderTopWidth: StyleSheet.hairlineWidth,
-                borderTopColor: theme.colors.border,
-                gap: 4,
-              }}>
-              <Row justify="space-between">
-                <AppText variant="bodySmall" tone="secondary">
-                  Net position
-                </AppText>
-                <MoneyText amount={data.net} variant="numericBody" tone="positive-negative" showSign />
-              </Row>
-              <AppText variant="caption" tone="muted">
-                {data.expenseCount} shared expense{data.expenseCount === 1 ? '' : 's'} · {money.format(data.totalSpent)} in total bills
-              </AppText>
-              <AppText variant="caption" tone="muted">
-                Your share {money.format(data.yourShare)} · you paid {money.format(data.youPaid)}
-              </AppText>
-            </View>
-          </Card>
+            }
+          />
 
-          <Row gap="sm">
-            <Button label="New expense" style={{ flex: 1 }} onPress={() => router.push('/shared/expense/new' as never)} />
+          <View style={{ gap: d.space.related }}>
+            <Button label="New expense" fullWidth onPress={() => router.push('/shared/expense/new' as never)} />
             <Button
               label="New group"
               variant="secondary"
-              style={{ flex: 1 }}
+              fullWidth
               onPress={() => {
                 setGroupName('');
                 setCreatingGroup(true);
               }}
             />
-          </Row>
+          </View>
 
           {data.groups.length > 0 ? (
-            <ListGroup title="GROUPS">
+            <ListGroup title="Groups">
               {data.groups.map((entry) => (
                 <ListRow
                   key={entry.group.id}
-                  icon={entry.group.icon as never}
+                  icon={(entry.group.icon as IconName) || 'people-outline'}
                   iconColor={entry.group.color}
                   title={entry.group.name}
                   subtitle={`${entry.expenseCount} expense${entry.expenseCount === 1 ? '' : 's'} · your share ${money.format(entry.yourShare)}`}
                   value={
                     <View style={{ alignItems: 'flex-end' }}>
-                      <MoneyText amount={entry.net} variant="numericSmall" tone="positive-negative" showSign />
-                      <AppText variant="caption" tone="muted">
+                      <MoneyText
+                        amount={entry.net}
+                        variant="money"
+                        tone="positive-negative"
+                        showSign={entry.net !== 0}
+                      />
+                      <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                         {entry.net === 0 ? 'settled' : entry.net > 0 ? 'they owe you' : 'you owe'}
                       </AppText>
                     </View>
@@ -140,14 +210,24 @@ export default function SharedExpensesScreen() {
           ) : null}
 
           {data.people.length > 0 ? (
-            <ListGroup title="PEOPLE">
+            <ListGroup title="People">
               {data.people.map((balance) => (
                 <ListRow
                   key={balance.personId}
                   icon="person-outline"
+                  iconColor={d.color.primary}
                   title={balance.name}
-                  subtitle={balance.net > 0 ? 'Owes you (shared)' : 'You owe them (shared)'}
-                  value={<MoneyText amount={balance.net} variant="numericBody" tone="positive-negative" showSign />}
+                  subtitle={
+                    balance.net > 0 ? 'Owes you from shared expenses' : 'You owe them from shared expenses'
+                  }
+                  value={
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <MoneyText amount={balance.net} variant="money" tone="positive-negative" showSign />
+                      <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                        {balance.net > 0 ? 'owes you' : 'you owe'}
+                      </AppText>
+                    </View>
+                  }
                   chevron
                   onPress={() => router.push(`/person/${balance.personId}` as never)}
                 />
@@ -156,24 +236,25 @@ export default function SharedExpensesScreen() {
           ) : null}
 
           {data.recent.length > 0 ? (
-            <ListGroup title="RECENT SPLITS">
+            <ListGroup title="Recent splits">
               {data.recent.map((entry) => (
-                <ListRow
+                <LedgerRow
                   key={entry.expense.id}
                   icon="receipt-outline"
+                  iconColor={d.color.primary}
                   title={entry.expense.title}
                   subtitle={`${formatDayMonth(new Date(entry.expense.date))} · ${payerLabel(entry)}${
                     entry.items.length > 1 ? ` · ${entry.items.length} items` : ''
                   }${entry.groupName ? ` · ${entry.groupName}` : ''}`}
-                  value={
-                    <View style={{ alignItems: 'flex-end' }}>
-                      <MoneyText amount={entry.expense.amount} variant="numericSmall" tone="neutral" showSign={false} />
-                      <AppText variant="caption" tone="muted">
-                        your share {money.format(entry.selfShare)}
-                      </AppText>
-                    </View>
+                  amountMinor={entry.expense.amount}
+                  amountTone="neutral"
+                  showSign={false}
+                  status={
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      {`your share ${money.format(entry.selfShare)}`}
+                    </AppText>
                   }
-                  chevron
+                  accessibilityLabel={`${entry.expense.title}, ${formatDayMonth(new Date(entry.expense.date))}, ${payerLabel(entry)}, total ${money.format(entry.expense.amount)}, your share ${money.format(entry.selfShare)}`}
                   onPress={() => router.push(`/shared/expense/${entry.expense.id}` as never)}
                 />
               ))}
@@ -182,11 +263,12 @@ export default function SharedExpensesScreen() {
 
           <InfoBanner message="Only your own share counts as spending. Other people's shares become money owed to you, and the full bill still leaves the paying account." />
 
-          {data.groups.some((entry) => entry.expenseCount > 0) ? (
-            <AppText variant="caption" tone="muted" style={{ textAlign: 'center' }}>
-              <Ionicons name="lock-closed-outline" size={12} color={theme.colors.muted} /> Everyone stays local — no accounts, no invites.
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: d.space.related }}>
+            <Ionicons name="lock-closed-outline" size={d.size.iconInline} color={d.color.mutedInk} accessible={false} />
+            <AppText variant="meta" style={{ color: d.color.mutedInk, flexShrink: 1 }}>
+              Everyone stays local — no accounts, no invites.
             </AppText>
-          ) : null}
+          </View>
         </View>
       )}
 
@@ -213,7 +295,7 @@ export default function SharedExpensesScreen() {
           placeholder="e.g. Goa Trip, Flat expenses, Office lunch"
           autoFocus
         />
-        <AppText variant="caption" tone="muted">
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
           Groups keep a trip or a household together. Balances still roll up into Money owed per person.
         </AppText>
       </FormSheet>

@@ -148,8 +148,9 @@ export const lightColors: ThemeColors = {
 export const accents: Record<AccentName, { label: string; dark: AccentTokens; light: AccentTokens }> = {
   botanical: {
     label: 'Botanical',
-    dark: { base: '#5FC98A', soft: 'rgba(95, 201, 138, 0.16)', on: '#04150C' },
-    light: { base: '#245C3E', soft: 'rgba(36, 92, 62, 0.10)', on: '#FFFFFF' },
+    // Deep petrol / pale mint — the DESIGN.md contract primary.
+    dark: { base: '#86DCCA', soft: 'rgba(134, 220, 202, 0.16)', on: '#00382F' },
+    light: { base: '#00675B', soft: 'rgba(0, 103, 91, 0.10)', on: '#FFFFFF' },
   },
   magenta: {
     label: 'Magenta',

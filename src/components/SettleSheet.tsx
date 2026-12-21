@@ -16,10 +16,10 @@ import { recordSettlement } from '@/services/shared.service';
 import type { PersonBalance } from '@/utils/split';
 
 /**
- * Records a settlement with one person. Direction is decided by the balance —
- * you cannot "pay" someone who owes you — and the amount is capped at the
- * outstanding net. The cash movement is written as a `debt_payment`, so it is
- * never income and never an expense.
+ * Records a settlement with one person (DESIGN.md §08). Direction is decided
+ * by the balance — you cannot "pay" someone who owes you — and the amount is
+ * capped at the outstanding net. The cash movement is written as a
+ * `debt_payment`, so it is never income and never an expense.
  */
 export function SettleSheet({
   visible,
@@ -39,6 +39,7 @@ export function SettleSheet({
   onSettled?: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const accountsQuery = useQuery(() => listSelectableAccounts(), []);
   const defaultAccountId = useSettingsStore((state) => state.finance.defaultAccountId);
@@ -47,6 +48,7 @@ export function SettleSheet({
   const [accountChoice, setAccountChoice] = useState<string | null | undefined>(undefined);
   const [pickingAccount, setPickingAccount] = useState(false);
   const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const direction = balance.net >= 0 ? ('received' as const) : ('paid' as const);
   const max = Math.abs(balance.net);
@@ -61,6 +63,7 @@ export function SettleSheet({
   const save = async () => {
     if (!personId || working) return;
     setWorking(true);
+    setError(null);
     try {
       await recordSettlement({
         // 'received' means they paid you; 'paid' means you paid them.
@@ -73,8 +76,10 @@ export function SettleSheet({
       toast.success('Settlement recorded');
       onSettled?.();
       onClose();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not record the settlement');
+    } catch (saveError) {
+      const message = saveError instanceof Error ? saveError.message : 'Could not record the settlement';
+      setError(message);
+      toast.error(message, { title: 'Not recorded' });
     } finally {
       setWorking(false);
     }
@@ -91,22 +96,27 @@ export function SettleSheet({
           fullWidth
           loading={working}
           disabled={!personId || amount <= 0 || amount > max}
-          onPress={save}
+          onPress={() => void save()}
         />
       }>
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>
         <View
           style={{
-            padding: theme.spacing.lg,
-            borderRadius: theme.m3.shape.large,
-            backgroundColor: direction === 'received' ? theme.m3.color.positiveContainer : theme.m3.color.errorContainer,
-            gap: 4,
+            padding: d.space.block,
+            borderRadius: d.shape.panel,
+            backgroundColor: direction === 'received' ? d.color.incomeSoft : d.color.expenseSoft,
+            gap: d.space.tight,
           }}>
-          <AppText variant="labelMedium" tone="secondary">
+          <AppText variant="action" style={{ color: direction === 'received' ? d.color.income : d.color.expense }}>
             {direction === 'received' ? `${personName} owes you` : `You owe ${personName}`}
           </AppText>
-          <MoneyText amount={max} variant="headlineSmall" tone={direction === 'received' ? 'positive' : 'negative'} />
-          <AppText variant="bodyMedium" tone="muted">
+          <MoneyText
+            amount={max}
+            variant="metric"
+            tone={direction === 'received' ? 'positive' : 'negative'}
+            showSign={false}
+          />
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             Settlements move cash and reduce the balance — they are never income or spending.
           </AppText>
         </View>
@@ -114,49 +124,73 @@ export function SettleSheet({
         <AmountField
           label="Amount"
           valueMinor={amount}
-          onChangeMinor={setAmount}
+          onChangeMinor={(next) => {
+            setAmount(next);
+            setError(null);
+          }}
           currencySymbol={money.currency === 'INR' ? '₹' : money.currency}
-          autoFocus
         />
 
-        <Row gap="sm">
+        <Row gap="sm" wrap>
           <Button label={`Full ${money.format(max)}`} size="sm" variant="secondary" onPress={() => setAmount(max)} />
           <Button label="Half" size="sm" variant="secondary" onPress={() => setAmount(Math.round(max / 2))} />
         </Row>
 
         <Pressable
           onPress={() => setPickingAccount(true)}
-          style={({ pressed }) => ({
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: theme.spacing.md,
-            paddingHorizontal: theme.spacing.md,
-            paddingVertical: theme.spacing.md,
-            borderTopLeftRadius: theme.m3.shape.extraSmall,
-            borderTopRightRadius: theme.m3.shape.extraSmall,
-            borderBottomWidth: 1,
-            borderBottomColor: theme.m3.color.onSurfaceVariant,
-            backgroundColor: pressed ? theme.colors.pressed : theme.m3.color.surfaceContainerHighest,
-          })}>
-          <Ionicons name="wallet-outline" size={20} color={theme.m3.color.onSurfaceVariant} />
-          <View style={{ flex: 1 }}>
-            <AppText variant="labelMedium" tone="muted">
-              Account
+          accessibilityRole="button"
+          accessibilityLabel={`Settlement account: ${account?.name ?? 'Track without an account'}`}
+          style={{
+            gap: d.space.tight,
+          }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Account
+          </AppText>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: d.space.item,
+              minHeight: d.size.field,
+              paddingHorizontal: d.size.fieldHorizontalInset,
+              borderRadius: d.shape.input,
+              borderWidth: 1,
+              borderColor: d.color.outline,
+              backgroundColor: d.color.mutedSurface,
+            }}>
+            <Ionicons name="wallet-outline" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+            <AppText variant="body" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+              {account?.name ?? 'Track without an account'}
             </AppText>
-            <AppText variant="bodyLarge">{account?.name ?? 'Track without an account'}</AppText>
+            <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
           </View>
-          <Ionicons name="chevron-forward" size={16} color={theme.m3.color.onSurfaceVariant} />
         </Pressable>
 
         {remaining > 0 ? (
-          <AppText variant="caption" tone="muted">
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             {money.format(remaining)} will remain outstanding.
           </AppText>
         ) : (
-          <AppText variant="caption" tone="positive">
+          <AppText variant="meta" style={{ color: d.color.income }}>
             This settles the balance in full.
           </AppText>
         )}
+
+        {error ? (
+          <View
+            accessibilityRole="alert"
+            style={{
+              gap: d.space.related,
+              padding: d.space.item,
+              borderRadius: d.shape.panel,
+              backgroundColor: d.color.expenseSoft,
+            }}>
+            <AppText variant="meta" style={{ color: d.color.ink }}>
+              {error} Your amount and account are still here.
+            </AppText>
+            <Button label="Try again" variant="secondary" onPress={() => void save()} />
+          </View>
+        ) : null}
       </View>
 
       <PickerSheet
@@ -182,3 +216,7 @@ export function SettleSheet({
     </BottomSheet>
   );
 }
+
+export const settleStyles = StyleSheet.create({
+  hidden: { display: 'none' },
+});

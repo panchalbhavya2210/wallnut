@@ -3,16 +3,17 @@ import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, HeaderScrollScreen, IconName, Row } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { Divider, HeaderScrollScreen, IconName } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { Chip, SettingSwitch } from '@/components/ui/controls';
-import { EmptyState, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
+import { ProgressBar, SegmentedControl, SettingSwitch } from '@/components/ui/controls';
+import { MetricPanel } from '@/components/ui/primitives';
+import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
 import { AppHeader, RoundIconButton } from '@/components/AppHeader';
-import { GradientBlobs } from '@/components/ui/backdrop';
 import { ScreenHint } from '@/components/ScreenHint';
 import { AmountField, FormSheet, PickerSheet } from '@/components/ui/sheets';
-import { AnimatedMoney, Gauge } from '@/components/Gauge';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
@@ -21,20 +22,41 @@ import { toast } from '@/stores/ui.store';
 import { createBudget, deleteBudget, getBudgetProgressList, updateBudget, type BudgetProgress } from '@/services/budgets.service';
 import { buildCategoryTree, listCategories } from '@/services/categories.service';
 import { toISODate } from '@/utils/date';
-import { formatPercent } from '@/utils/money';
 
-/** Budgets — category limits with safe-to-spend, projection and rollover. */
+/**
+ * Budgets — root tab (DESIGN.md §08):
+ * toolbar → focal remaining panel + rollover explanation → plain budget rows
+ * with one 8 dp track and labeled pace → empty/editor states. Failed saves
+ * keep the draft and show the error inline.
+ */
+type BudgetPeriod = 'weekly' | 'monthly' | 'yearly';
+
+const PERIOD_OPTIONS: { value: BudgetPeriod; label: string }[] = [
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'yearly', label: 'Yearly' },
+];
+
+function capitalize(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
 export default function BudgetsScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
   const defaultPeriod = useSettingsStore((state) => state.budgets.defaultPeriod);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<BudgetProgress | null>(null);
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [amount, setAmount] = useState(0);
-  const [period, setPeriod] = useState<'weekly' | 'monthly' | 'yearly'>(defaultPeriod);
+  const [period, setPeriod] = useState<BudgetPeriod>(
+    defaultPeriod === 'weekly' || defaultPeriod === 'yearly' ? defaultPeriod : 'monthly',
+  );
   const [rollover, setRollover] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const query = useQuery(() => getBudgetProgressList(), []);
   const categories = useQuery(() => listCategories(), []);
@@ -42,17 +64,21 @@ export default function BudgetsScreen() {
 
   const totalBudgeted = budgets.reduce((sum, budget) => sum + budget.budget.amount, 0);
   const totalSpent = budgets.reduce((sum, budget) => sum + budget.spent, 0);
+  const remaining = totalBudgeted - totalSpent;
+  const percentUsed = totalBudgeted > 0 ? (totalSpent / totalBudgeted) * 100 : 0;
 
   const openEditor = (budget: BudgetProgress | null) => {
     setEditing(budget);
     setCategoryId(budget?.budget.categoryId ?? null);
     setAmount(budget?.budget.amount ?? 0);
-    setPeriod((budget?.budget.period === 'weekly' || budget?.budget.period === 'yearly' ? budget.budget.period : 'monthly'));
+    setPeriod(budget?.budget.period === 'weekly' || budget?.budget.period === 'yearly' ? budget.budget.period : 'monthly');
     setRollover(budget?.budget.rolloverEnabled ?? false);
+    setFormError(null);
     setEditorOpen(true);
   };
 
   const save = async () => {
+    setFormError(null);
     try {
       if (amount <= 0) throw new Error('Enter a budget amount.');
       if (editing) {
@@ -70,7 +96,9 @@ export default function BudgetsScreen() {
       }
       setEditorOpen(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not save the budget');
+      setFormError(
+        error instanceof Error ? error.message : "Couldn't save the budget. Your entries are still here.",
+      );
     }
   };
 
@@ -83,6 +111,14 @@ export default function BudgetsScreen() {
     toast.show('Budget deleted');
   };
 
+  const selectedCategory = categories.data?.find((category) => category.id === categoryId) ?? null;
+  const categoryLabel = categoryId
+    ? (selectedCategory?.name ?? editing?.categoryName ?? 'Category')
+    : 'All categories (overall budget)';
+  const categoryIcon =
+    ((selectedCategory?.icon ?? editing?.categoryIcon) as IconName | null | undefined) ?? 'pricetag-outline';
+  const categoryColor = selectedCategory?.color ?? editing?.categoryColor ?? d.color.primary;
+
   return (
     <HeaderScrollScreen
       header={
@@ -91,6 +127,7 @@ export default function BudgetsScreen() {
             title="Budgets"
             subtitle={budgets.length > 0 ? `${money.format(totalSpent)} of ${money.format(totalBudgeted)} used` : 'Set limits that actually adapt'}
             right={<RoundIconButton icon="add" onPress={() => openEditor(null)} label="Add budget" tone="accent" />}
+            showBell
           />
           <ScreenHint
             id="budgets"
@@ -98,157 +135,130 @@ export default function BudgetsScreen() {
           />
         </>
       }>
-      <GradientBlobs />
-      {query.loading && !query.data ? (
+      {query.error && !query.data ? (
+        <ErrorBlock message={query.error.message} onRetry={query.refresh} />
+      ) : query.loading && !query.data ? (
         <LoadingBlock label="Loading budgets…" />
       ) : budgets.length === 0 ? (
         <EmptyState
-          icon="pie-chart-outline"
           title="No budgets yet"
           message="Budgets track category limits with safe-to-spend and end-of-period projections. They never block a transaction."
           actionLabel="Create a budget"
           onAction={() => openEditor(null)}
         />
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          <Card>
-            <Row justify="space-between" gap="lg">
-              <View style={{ flex: 1, gap: 6 }}>
-                <AppText variant="caption" tone="muted">
-                  This period
-                </AppText>
-                <AnimatedMoney
-                  amount={totalBudgeted - totalSpent}
-                  variant="numericMedium"
-                  tone={totalBudgeted - totalSpent >= 0 ? 'positive' : 'negative'}
+        <View style={{ gap: layout.sectionGap }}>
+          <View style={{ gap: d.space.related }}>
+            <MetricPanel
+              variant="focal"
+              label="Left this period"
+              value={
+                <MoneyText
+                  amount={remaining}
+                  variant="display"
+                  tone="neutral"
+                  style={{ color: d.color.onFocal }}
                 />
-                <AppText variant="caption" tone="muted">
-                  left of {money.format(totalBudgeted)} across {budgets.length} budget{budgets.length === 1 ? '' : 's'}
-                </AppText>
-                <AppText variant="caption" tone="muted">
-                  {formatPercent(totalBudgeted > 0 ? (totalSpent / totalBudgeted) * 100 : 0, 0)} used
-                </AppText>
-              </View>
-              <Gauge
-                progress={totalBudgeted > 0 ? (totalSpent / totalBudgeted) * 100 : 0}
-                size={126}
-                thickness={12}
-                tone={
-                  totalBudgeted > 0 && (totalSpent / totalBudgeted) * 100 >= 100
-                    ? 'negative'
-                    : totalBudgeted > 0 && (totalSpent / totalBudgeted) * 100 >= 85
-                      ? 'warning'
-                      : 'positive'
-                }
-                label={formatPercent(totalBudgeted > 0 ? (totalSpent / totalBudgeted) * 100 : 0, 0)}
-                caption="of budget used"
-              />
-            </Row>
-          </Card>
+              }
+              qualifier={`of ${money.format(totalBudgeted)} across ${budgets.length} budget${budgets.length === 1 ? '' : 's'} · ${money.percent(percentUsed, 0)} used`}
+            />
+            <InfoBanner message="Rollover carries unspent money into the next period. Safe-to-spend is what remains divided by the days left — your daily allowance, not a rule." />
+          </View>
 
-          {budgets.map((budget) => (
-            <Pressable key={budget.budget.id} onPress={() => router.push(`/budget/${budget.budget.id}` as never)} android_ripple={{ color: theme.colors.ripple }}>
-              <Card>
-                <Row justify="space-between" gap="lg">
-                  <View style={{ flex: 1, gap: theme.spacing.sm }}>
-                    <Row gap="sm">
-                      <View
-                        style={{
-                          width: 32,
-                          height: 32,
-                          borderRadius: theme.radius.full,
-                          backgroundColor: `${budget.categoryColor ?? theme.colors.accent.base}22`,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}>
-                        <Ionicons name={(budget.categoryIcon as IconName) ?? 'pie-chart-outline'} size={16} color={budget.categoryColor ?? theme.colors.accent.base} />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <AppText variant="bodyMedium">{budget.categoryName}</AppText>
-                        <AppText variant="caption" tone="muted">
-                          {budget.budget.period} · {budget.daysRemaining} day{budget.daysRemaining === 1 ? '' : 's'} left
-                          {budget.budget.rolloverEnabled ? ' · rollover' : ''}
-                        </AppText>
-                      </View>
-                    </Row>
-
-                    <Row justify="space-between">
-                      <MoneyText amount={budget.spent} variant="numericSmall" tone="neutral" showSign={false} />
-                      <AppText variant="caption" tone="muted">
-                        of {money.format(budget.budget.amount)}
-                      </AppText>
-                    </Row>
-
-                    <AppText variant="caption" tone={budget.remaining >= 0 ? 'muted' : 'negative'}>
-                      {budget.remaining >= 0
-                        ? `${money.format(budget.remaining)} left · ${money.format(budget.safeToSpendPerDay)}/day safe to spend`
-                        : `${money.format(Math.abs(budget.remaining))} over budget`}
-                    </AppText>
-                  </View>
-
-                  <Gauge
-                    progress={budget.percent}
-                    size={92}
-                    thickness={9}
-                    tone={budget.percent >= 100 ? 'negative' : budget.percent >= 85 ? 'warning' : 'positive'}
-                    label={formatPercent(budget.percent, 0)}
-                  />
-                </Row>
-              </Card>
-            </Pressable>
-          ))}
-
-          <InfoBanner message="Rollover carries unspent money into the next period. Safe-to-spend is simply what remains divided by the days left — your daily allowance, not a rule." />
+          <View>
+            {budgets.map((budget, index) => (
+              <React.Fragment key={budget.budget.id}>
+                {index > 0 ? <Divider /> : null}
+                <BudgetRow
+                  budget={budget}
+                  onPress={() => router.push(`/budget/${budget.budget.id}` as never)}
+                />
+              </React.Fragment>
+            ))}
+          </View>
         </View>
       )}
 
       <FormSheet
         visible={editorOpen}
-        onClose={() => setEditorOpen(false)}
+        onClose={() => {
+          setEditorOpen(false);
+          setFormError(null);
+        }}
         title={editing ? 'Edit budget' : 'New budget'}
         submitLabel={editing ? 'Save budget' : 'Create budget'}
         onSubmit={save}
         destructive={Boolean(editing)}
         onDelete={editing ? remove : undefined}>
-        <Pressable onPress={() => setPickerOpen(true)} android_ripple={{ color: theme.colors.ripple }}>
-          <View
-            style={{
+        <View style={{ gap: d.space.tight }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Category
+          </AppText>
+          <Pressable
+            onPress={() => setPickerOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`Category, ${categoryLabel}. Change category`}
+            style={({ pressed }) => ({
+              minHeight: d.size.field,
               flexDirection: 'row',
               alignItems: 'center',
-              gap: theme.spacing.md,
-              padding: theme.spacing.md,
-              borderRadius: theme.radius.md,
-              backgroundColor: theme.colors.inputBackground,
-            }}>
-            <Ionicons name={(editing?.categoryIcon as IconName) ?? 'pricetag-outline'} size={17} color={editing?.categoryColor ?? theme.colors.textSecondary} />
-            <AppText variant="bodySmall" style={{ flex: 1 }}>
-              {categories.data?.find((category) => category.id === categoryId)?.name ?? 'All categories (overall budget)'}
+              gap: d.space.related,
+              paddingHorizontal: d.size.fieldHorizontalInset,
+              borderRadius: d.shape.input,
+              borderWidth: 1,
+              borderColor: d.color.outline,
+              backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+            })}>
+            <Ionicons name={categoryIcon} size={d.size.iconRow} color={categoryColor} accessible={false} />
+            <AppText variant="body" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+              {categoryLabel}
             </AppText>
-            <Ionicons name="chevron-forward" size={16} color={theme.colors.muted} />
-          </View>
-        </Pressable>
-
-        <AmountField label="Budget amount" valueMinor={amount} onChangeMinor={setAmount} currencySymbol={money.currency === 'INR' ? '₹' : money.currency} />
-
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="captionMedium" tone="secondary">
-            Period
-          </AppText>
-          <Row gap="sm">
-            <Chip label="Weekly" selected={period === 'weekly'} onPress={() => setPeriod('weekly')} />
-            <Chip label="Monthly" selected={period === 'monthly'} onPress={() => setPeriod('monthly')} />
-            <Chip label="Yearly" selected={period === 'yearly'} onPress={() => setPeriod('yearly')} />
-          </Row>
+            <Ionicons name="chevron-down" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+          </Pressable>
         </View>
 
-        <View style={{ borderRadius: theme.radius.md, backgroundColor: theme.colors.inputBackground, overflow: 'hidden' }}>
+        <AmountField
+          label="Budget amount"
+          valueMinor={amount}
+          onChangeMinor={(value) => {
+            setAmount(value);
+            setFormError(null);
+          }}
+          currencySymbol={money.currency === 'INR' ? '₹' : money.currency}
+        />
+
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Period
+          </AppText>
+          <SegmentedControl
+            options={PERIOD_OPTIONS}
+            value={period}
+            onChange={(next) => {
+              setPeriod(next);
+              setFormError(null);
+            }}
+          />
+        </View>
+
+        <View>
+          <Divider />
           <SettingSwitch
             title="Rollover unspent money"
             subtitle="Unused budget carries into the next period"
             value={rollover}
-            onValueChange={setRollover}
+            onValueChange={(value) => {
+              setRollover(value);
+              setFormError(null);
+            }}
           />
         </View>
+
+        {formError ? (
+          <AppText variant="meta" style={{ color: d.color.expense }} accessibilityLiveRegion="polite">
+            {formError}
+          </AppText>
+        ) : null}
       </FormSheet>
 
       <PickerSheet
@@ -272,9 +282,162 @@ export default function BudgetsScreen() {
         selectedId={categoryId ?? '__all__'}
         onSelect={(item) => {
           setCategoryId(item.id === '__all__' ? null : item.id);
+          setFormError(null);
           setPickerOpen(false);
         }}
       />
     </HeaderScrollScreen>
+  );
+}
+
+/* -------------------------------- Budget row ------------------------------- */
+
+function BudgetRow({ budget, onPress }: { budget: BudgetProgress; onPress: () => void }) {
+  const theme = useTheme();
+  const d = theme.design;
+  const money = useMoney();
+  const over = budget.remaining < 0;
+  const expectedPercent = budget.daysTotal > 0 ? (budget.daysElapsed / budget.daysTotal) * 100 : 0;
+  const tint = budget.categoryColor ?? d.color.primary;
+  const icon = (budget.categoryIcon as IconName | null) ?? 'pie-chart-outline';
+  const subtitle = `${capitalize(budget.budget.period)} · ${budget.daysRemaining} day${
+    budget.daysRemaining === 1 ? '' : 's'
+  } left${budget.budget.rolloverEnabled ? ' · rollover' : ''}`;
+  const barColor =
+    budget.remaining < 0 || budget.percent >= 100
+      ? d.color.expense
+      : budget.percent >= 85
+        ? d.color.warning
+        : d.color.primary;
+  const statusText = over
+    ? `${money.format(Math.abs(budget.remaining))} over budget`
+    : `${money.format(budget.remaining)} left · ${money.format(budget.safeToSpendPerDay)}/day safe`;
+  const spokenStatus = money.hidden
+    ? 'amounts hidden'
+    : over
+      ? `${money.format(Math.abs(budget.remaining))} over budget`
+      : `${money.format(budget.remaining)} left`;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${budget.categoryName}, ${subtitle}, ${spokenStatus}, ${money.percent(budget.percent, 0)} used`}
+      accessibilityHint="Opens budget details"
+      style={({ pressed }) => ({
+        gap: d.space.related,
+        paddingVertical: d.space.block,
+        paddingHorizontal: d.space.related,
+        marginHorizontal: -d.space.related,
+        minHeight: d.size.touchTarget,
+        borderRadius: d.shape.input,
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
+      })}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.size.ledgerRowGap }}>
+        <View
+          style={{
+            width: d.size.ledgerIcon,
+            height: d.size.ledgerIcon,
+            borderRadius: d.shape.categoryTile,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: hexToRgba(tint, theme.mode === 'dark' ? 0.22 : 0.12),
+          }}>
+          <Ionicons name={icon} size={d.size.iconRow} color={tint} accessible={false} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+          <AppText variant="row" numberOfLines={1} style={{ color: d.color.ink }}>
+            {budget.categoryName}
+          </AppText>
+          <AppText variant="meta" tone="muted" numberOfLines={1}>
+            {subtitle}
+          </AppText>
+        </View>
+        <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+      </View>
+
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'baseline',
+          justifyContent: 'space-between',
+          gap: d.space.related,
+          flexWrap: 'wrap',
+        }}>
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: d.space.tight, flexWrap: 'wrap' }}>
+          <MoneyText amount={budget.spent} variant="money" tone="neutral" showSign={false} />
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            of {money.format(budget.budget.amount)}
+          </AppText>
+        </View>
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {money.percent(budget.percent, 0)} used
+        </AppText>
+      </View>
+
+      <PaceBar
+        progress={money.hidden ? 0 : budget.percent}
+        pacePercent={expectedPercent}
+        color={barColor}
+      />
+
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: d.space.related,
+          flexWrap: 'wrap',
+        }}>
+        <AppText
+          variant="meta"
+          style={{ color: over ? d.color.expense : d.color.mutedInk, flexShrink: 1 }}>
+          {statusText}
+        </AppText>
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          Even pace {money.percent(expectedPercent, 0)}
+        </AppText>
+      </View>
+    </Pressable>
+  );
+}
+
+/* -------------------------------- Pace bar --------------------------------- */
+
+function PaceBar({
+  progress,
+  pacePercent,
+  color,
+  trackColor,
+}: {
+  progress: number;
+  pacePercent: number;
+  color: string;
+  trackColor?: string;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  const clamped = Math.max(0, Math.min(100, pacePercent));
+  return (
+    <View style={{ paddingVertical: d.space.tight }}>
+      <View>
+        <ProgressBar progress={progress} color={color} trackColor={trackColor} />
+        <View
+          pointerEvents="none"
+          accessible={false}
+          importantForAccessibility="no-hide-descendants"
+          style={{
+            position: 'absolute',
+            left: `${clamped}%` as `${number}%`,
+            top: -d.space.tight,
+            bottom: -d.space.tight,
+            width: d.size.focusRing,
+            marginLeft: -d.size.focusRing / 2,
+            borderRadius: d.size.focusRing / 2,
+            backgroundColor: d.color.ink,
+          }}
+        />
+      </View>
+    </View>
   );
 }

@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 
 import { useTheme } from '@/theme/theme';
-import { Card, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { Divider, KeyValueRow, ListGroup, ListRow, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { MetricPanel, StatusLabel } from '@/components/ui/primitives';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, IconButton } from '@/components/ui/controls';
 import { ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
@@ -20,6 +21,7 @@ const EMPTY_BALANCE: PersonBalance = { personId: '', theyOwe: 0, youOwe: 0, net:
 /** One shared expense: who paid, everyone's share, and the settlement action. */
 export default function SharedExpenseDetailScreen() {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [settling, setSettling] = useState<{ personId: string; name: string; balance: PersonBalance } | null>(null);
@@ -35,7 +37,13 @@ export default function SharedExpenseDetailScreen() {
     return { detail, balance };
   }, [id]);
 
-  if (query.loading) return <ScrollScreen><LoadingBlock label="Loading…" /></ScrollScreen>;
+  if (query.loading) {
+    return (
+      <ScrollScreen>
+        <LoadingBlock label="Loading shared expense…" />
+      </ScrollScreen>
+    );
+  }
   if (query.error || !query.data) {
     return (
       <ScrollScreen>
@@ -51,6 +59,9 @@ export default function SharedExpenseDetailScreen() {
   const singleOther = otherPeople.length === 1 ? otherPeople[0]! : null;
   const selfInvolved = participants.some((participant) => participant.personId === null) || detail.selfPaid > 0;
   const othersPaid = expense.amount - detail.selfPaid;
+  const payerDescription = payerLabel(detail);
+  const payerText = payerDescription === 'you paid' ? 'You paid' : payerDescription;
+  const splitText = expense.splitType === 'equal' ? 'split equally' : `split by ${expense.splitType}`;
 
   return (
     <ScrollScreen>
@@ -58,227 +69,140 @@ export default function SharedExpenseDetailScreen() {
         title={expense.title}
         subtitle={`${formatDayMonth(new Date(expense.date))}${detail.groupName ? ` · ${detail.groupName}` : ''}`}
         right={
-          <Row gap="xs">
-            <IconButton
-              icon="create-outline"
-              onPress={() => router.push(`/shared/expense/new?id=${expense.id}` as never)}
-              accessibilityLabel="Edit shared expense"
-            />
-          </Row>
+          <IconButton
+            icon="create-outline"
+            onPress={() => router.push(`/shared/expense/new?id=${expense.id}` as never)}
+            accessibilityLabel="Edit shared expense"
+          />
         }
       />
 
-      <View style={{ gap: theme.spacing.lg }}>
-        <Card>
-          <AppText variant="label" tone="muted">
-            TOTAL BILL
-          </AppText>
-          <MoneyText amount={expense.amount} variant="numericLarge" style={{ marginTop: 4 }} showSign={false} />
-          <AppText variant="bodySmall" tone="secondary" style={{ marginTop: 6 }}>
-            {payerLabel(detail).charAt(0).toUpperCase() + payerLabel(detail).slice(1)}
-            {detail.groupName ? ` · ${detail.groupName}` : ''}
-            {expense.splitType !== 'equal' ? ` · split by ${expense.splitType}` : ' · split equally'}
-          </AppText>
-        </Card>
+      <View style={{ gap: d.space.section }}>
+        <MetricPanel
+          variant="focal"
+          label="Total bill"
+          value={
+            <MoneyText
+              amount={expense.amount}
+              variant="display"
+              tone="neutral"
+              showSign={false}
+              style={{ color: d.color.onFocal }}
+            />
+          }
+          qualifier={`${payerText}${detail.groupName ? ` · ${detail.groupName}` : ''} · ${splitText}`}
+        />
 
         {detail.items.length > 1 ? (
-          <View>
-            <AppText variant="label" tone="muted" style={{ marginBottom: theme.spacing.sm }}>
-              ITEMS
-            </AppText>
-            <View
-              style={{
-                backgroundColor: theme.colors.surface,
-                borderRadius: theme.radius.lg,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                overflow: 'hidden',
-              }}>
-              {detail.items.map((item, index) => (
-                <View
-                  key={item.id}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: theme.spacing.md,
-                    paddingHorizontal: theme.spacing.lg,
-                    paddingVertical: theme.spacing.md,
-                    minHeight: 52,
-                    borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  }}>
-                  <Ionicons name="pricetag-outline" size={16} color={theme.colors.textSecondary} />
-                  <AppText variant="bodySmall" style={{ flex: 1 }} numberOfLines={1}>
-                    {item.name}
-                  </AppText>
-                  <MoneyText amount={item.amount} variant="numericSmall" showSign={false} />
-                </View>
-              ))}
-            </View>
-          </View>
+          <ListGroup title="Items">
+            {detail.items.map((item) => (
+              <ListRow
+                key={item.id}
+                title={item.name}
+                value={<MoneyText amount={item.amount} variant="money" tone="neutral" showSign={false} />}
+              />
+            ))}
+          </ListGroup>
         ) : null}
 
         {detail.payers.length > 0 ? (
-          <View>
-            <AppText variant="label" tone="muted" style={{ marginBottom: theme.spacing.sm }}>
-              PAID BY
-            </AppText>
-            <View
-              style={{
-                backgroundColor: theme.colors.surface,
-                borderRadius: theme.radius.lg,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                overflow: 'hidden',
-              }}>
-              {detail.payers.map((payer, index) => (
-                <Pressable
-                  key={payer.id}
-                  disabled={payer.personId === null}
-                  onPress={() => payer.personId && router.push(`/person/${payer.personId}` as never)}
-                  android_ripple={{ color: theme.colors.ripple }}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: theme.spacing.md,
-                    paddingHorizontal: theme.spacing.lg,
-                    paddingVertical: theme.spacing.md,
-                    minHeight: 54,
-                    borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  }}>
-                  <Ionicons name="wallet-outline" size={17} color={theme.colors.textSecondary} />
-                  <AppText variant="bodyMedium" style={{ flex: 1 }}>
-                    {payer.personId === null ? 'You' : payer.name}
-                  </AppText>
-                  <MoneyText amount={payer.amount} variant="numericSmall" showSign={false} />
-                  {payer.personId ? <Ionicons name="chevron-forward" size={14} color={theme.colors.muted} /> : null}
-                </Pressable>
-              ))}
-            </View>
-          </View>
+          <ListGroup title="Paid by">
+            {detail.payers.map((payer) => (
+              <ListRow
+                key={payer.id}
+                icon="wallet-outline"
+                iconColor={d.color.primary}
+                title={payer.personId === null ? 'You' : payer.name}
+                value={<MoneyText amount={payer.amount} variant="money" tone="neutral" showSign={false} />}
+                chevron={Boolean(payer.personId)}
+                onPress={payer.personId ? () => router.push(`/person/${payer.personId}` as never) : undefined}
+              />
+            ))}
+          </ListGroup>
         ) : null}
 
-        <Card style={{ backgroundColor: theme.colors.accent.soft, borderColor: 'transparent' }}>
-          <AppText variant="label" tone="accent" style={{ marginBottom: theme.spacing.sm }}>
-            WHAT THIS MEANS
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            What this means
           </AppText>
-          <Row justify="space-between" style={{ marginBottom: 6 }}>
-            <AppText variant="bodySmall" tone="secondary">
-              Your share (spending)
-            </AppText>
-            <MoneyText amount={detail.selfShare} variant="numericSmall" />
-          </Row>
-          {detail.selfPaid > 0 ? (
-            <Row justify="space-between" style={{ marginBottom: 6 }}>
-              <AppText variant="bodySmall" tone="secondary">
-                You paid
-              </AppText>
-              <MoneyText amount={detail.selfPaid} variant="numericSmall" />
-            </Row>
-          ) : othersPaid > 0 ? (
-            <Row justify="space-between" style={{ marginBottom: 6 }}>
-              <AppText variant="bodySmall" tone="secondary">
-                Paid by others
-              </AppText>
-              <MoneyText amount={othersPaid} variant="numericSmall" />
-            </Row>
-          ) : null}
-          {detail.owedToYou > 0 ? (
-            <Row justify="space-between">
-              <AppText variant="bodySmall" tone="secondary">
-                You are owed
-              </AppText>
-              <MoneyText amount={detail.owedToYou} variant="numericSmall" tone="positive" />
-            </Row>
-          ) : detail.youOwe > 0 ? (
-            <Row justify="space-between">
-              <AppText variant="bodySmall" tone="secondary">
-                You owe
-              </AppText>
-              <MoneyText amount={detail.youOwe} variant="numericSmall" tone="negative" />
-            </Row>
-          ) : !selfInvolved ? (
-            <AppText variant="caption" tone="muted">
-              Not your expense — tracked for the group only.
-            </AppText>
-          ) : null}
-        </Card>
-
-        <View>
-          <AppText variant="label" tone="muted" style={{ marginBottom: theme.spacing.sm }}>
-            PARTICIPANTS
-          </AppText>
-          <View
-            style={{
-              backgroundColor: theme.colors.surface,
-              borderRadius: theme.radius.lg,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.colors.border,
-              overflow: 'hidden',
-            }}>
-            {participants.map((participant, index) => {
-              const isSelf = participant.personId === null;
-              const isPayer = detail.payers.some((payer) => payer.personId === participant.personId);
-              return (
-                <Pressable
-                  key={participant.id}
-                  disabled={isSelf}
-                  onPress={() => participant.personId && router.push(`/person/${participant.personId}` as never)}
-                  android_ripple={{ color: theme.colors.ripple }}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: theme.spacing.md,
-                    paddingHorizontal: theme.spacing.lg,
-                    paddingVertical: theme.spacing.md,
-                    minHeight: 58,
-                    borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  }}>
-                  <View
-                    style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 17,
-                      backgroundColor: theme.colors.neutralSoft,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}>
-                    <AppText variant="bodySmall" tone="secondary">
-                      {participant.name.slice(0, 1).toUpperCase()}
-                    </AppText>
-                  </View>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Row gap="sm">
-                      <AppText variant="bodyMedium">{isSelf ? 'You' : participant.name}</AppText>
-                      {isPayer ? (
-                        <AppText variant="caption" tone="accent">
-                          paid
-                        </AppText>
-                      ) : null}
-                    </Row>
-                    <AppText variant="caption" tone="muted">
-                      {isSelf ? 'Your share' : 'Their share'}
-                    </AppText>
-                  </View>
-                  <MoneyText amount={participant.share} variant="numericBody" showSign={false} />
-                  {!isSelf ? <Ionicons name="chevron-forward" size={14} color={theme.colors.muted} /> : null}
-                </Pressable>
-              );
-            })}
+          <View>
+            <KeyValueRow
+              label="Your share (spending)"
+              value={<MoneyText amount={detail.selfShare} variant="money" tone="neutral" showSign={false} />}
+            />
+            {detail.selfPaid > 0 ? (
+              <>
+                <Divider />
+                <KeyValueRow
+                  label="You paid"
+                  value={<MoneyText amount={detail.selfPaid} variant="money" tone="neutral" showSign={false} />}
+                />
+              </>
+            ) : othersPaid > 0 ? (
+              <>
+                <Divider />
+                <KeyValueRow
+                  label="Paid by others"
+                  value={<MoneyText amount={othersPaid} variant="money" tone="neutral" showSign={false} />}
+                />
+              </>
+            ) : null}
+            {detail.owedToYou > 0 ? (
+              <>
+                <Divider />
+                <KeyValueRow
+                  label="You are owed"
+                  value={<MoneyText amount={detail.owedToYou} variant="money" tone="positive" showSign={false} />}
+                />
+              </>
+            ) : detail.youOwe > 0 ? (
+              <>
+                <Divider />
+                <KeyValueRow
+                  label="You owe"
+                  value={<MoneyText amount={detail.youOwe} variant="money" tone="negative" showSign={false} />}
+                />
+              </>
+            ) : !selfInvolved ? (
+              <>
+                <Divider />
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  Not your expense — tracked for the group only.
+                </AppText>
+              </>
+            ) : null}
           </View>
         </View>
 
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Participants
+          </AppText>
+          <ListGroup>
+            {participants.map((participant) => (
+              <ParticipantRow
+                key={participant.id}
+                participant={participant}
+                isPayer={detail.payers.some((payer) => payer.personId === participant.personId)}
+                onPress={
+                  participant.personId
+                    ? () => router.push(`/person/${participant.personId}` as never)
+                    : undefined
+                }
+              />
+            ))}
+          </ListGroup>
+        </View>
+
         {expense.notes ? (
-          <Card>
-            <AppText variant="label" tone="muted" style={{ marginBottom: 6 }}>
-              NOTES
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Notes
             </AppText>
-            <AppText variant="bodySmall" tone="secondary">
+            <AppText variant="body" style={{ color: d.color.mutedInk }}>
               {expense.notes}
             </AppText>
-          </Card>
+          </View>
         ) : null}
 
         {singleOther && balance ? (
@@ -320,5 +244,74 @@ export default function SharedExpenseDetailScreen() {
         />
       ) : null}
     </ScrollScreen>
+  );
+}
+
+function ParticipantRow({
+  participant,
+  isPayer,
+  onPress,
+}: {
+  participant: { id: string; personId: string | null; name: string; share: number };
+  isPayer: boolean;
+  onPress?: () => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  const money = useMoney();
+  const isSelf = participant.personId === null;
+  const displayName = isSelf ? 'You' : participant.name;
+  const content = (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: d.size.ledgerRowGap,
+        paddingVertical: d.space.item,
+        minHeight: d.size.ledgerRowTwoLine,
+      }}>
+      <View
+        style={{
+          width: d.size.ledgerIcon,
+          height: d.size.ledgerIcon,
+          borderRadius: d.size.ledgerIcon / 2,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: d.color.mutedSurface,
+        }}>
+        <AppText variant="row" style={{ color: d.color.ink }}>
+          {participant.name.slice(0, 1)}
+        </AppText>
+      </View>
+      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, flexWrap: 'wrap' }}>
+          <AppText variant="row" style={{ color: d.color.ink }}>
+            {displayName}
+          </AppText>
+          {isPayer ? <StatusLabel label="paid" tone="primary" /> : null}
+        </View>
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {isSelf ? 'Your share' : 'Their share'}
+        </AppText>
+      </View>
+      <MoneyText amount={participant.share} variant="money" tone="neutral" showSign={false} />
+      {!isSelf ? (
+        <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+      ) : null}
+    </View>
+  );
+
+  if (!onPress || isSelf) return content;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${displayName}${isPayer ? ', paid' : ''}, ${isSelf ? 'your share' : 'their share'} ${money.format(participant.share)}`}
+      style={({ pressed }) => ({
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
+      })}>
+      {content}
+    </Pressable>
   );
 }

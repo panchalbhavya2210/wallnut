@@ -1,24 +1,112 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { ListGroup, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { ListGroup, ListRow, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
-import { Button, Chip, SettingSwitch } from '@/components/ui/controls';
-import { Field } from '@/components/ui/sheets';
+import { Button, Chip, IconButton, SettingSwitch } from '@/components/ui/controls';
+import { Field as ContractField, StatusLabel } from '@/components/ui/primitives';
+import { confirm } from '@/components/ui/confirm';
 import { toast } from '@/stores/ui.store';
 import { useSettingsStore } from '@/stores/settings.store';
 import { clearAiCache } from '@/ai/cache';
 import { testAiConnection } from '@/ai/client';
 
+const CONFIRMATION_MODES = [
+  {
+    value: 'always' as const,
+    label: 'Always confirm',
+    detail: 'Show the full review card before anything is saved.',
+  },
+  {
+    value: 'smart' as const,
+    label: 'Smart',
+    detail: 'One-tap card for simple transactions; full review for transfers, debts, splits and large amounts.',
+  },
+  {
+    value: 'auto' as const,
+    label: 'Auto-save',
+    detail:
+      'Trusted quick save for simple, high-confidence transactions (with undo). Transfers, debts, splits and large amounts still confirm.',
+  },
+];
+
+const PRIVACY_OPTIONS = [
+  { value: 'none' as const, label: 'Never send', detail: 'AI features are disabled — nothing leaves the device.' },
+  {
+    value: 'anonymized' as const,
+    label: 'Anonymized summaries',
+    detail: 'Aggregates and category names only. Merchant names are sent only when you explicitly ask about them (or for categorization).',
+  },
+  {
+    value: 'detailed' as const,
+    label: 'Detailed analysis',
+    detail: 'Merchant and category names may be included in insights.',
+  },
+];
+
+function ControlBlock({
+  label,
+  helper,
+  children,
+}: {
+  label?: string;
+  helper?: string;
+  children: React.ReactNode;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+      {label ? (
+        <AppText variant="action" style={{ color: d.color.ink }}>
+          {label}
+        </AppText>
+      ) : null}
+      {children}
+      {helper ? (
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {helper}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
+
+function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: d.space.item,
+        minHeight: d.size.touchTarget,
+        paddingVertical: d.space.related,
+      }}>
+      <AppText variant="body" style={{ color: d.color.mutedInk, flexShrink: 1 }}>
+        {label}
+      </AppText>
+      <View style={{ flexShrink: 1 }}>{children}</View>
+    </View>
+  );
+}
+
 /**
- * AI & Intelligence settings. The DeepSeek key is user-supplied and stored in
- * Wallnut's local SQLite database only — nothing is bundled or uploaded
- * anywhere except the provider request the user triggers.
+ * AI & Automation settings — Preferences template (DESIGN.md §06/§08). The
+ * DeepSeek key is user-supplied and stored in Wallnut's local SQLite database
+ * only — nothing is bundled or uploaded anywhere except the provider request
+ * the user triggers.
  */
 export default function AiSettingsScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const ai = useSettingsStore((state) => state.ai);
   const updateAi = useSettingsStore((state) => state.update);
   const [keyDraft, setKeyDraft] = useState(ai.apiKey);
@@ -60,27 +148,46 @@ export default function AiSettingsScreen() {
     }
   };
 
-  const privacyOptions: { value: 'none' | 'anonymized' | 'detailed'; label: string; detail: string }[] = [
-    { value: 'none', label: 'Never send', detail: 'AI features are disabled — nothing leaves the device.' },
-    {
-      value: 'anonymized',
-      label: 'Anonymized summaries',
-      detail: 'Aggregates and category names only. Merchant names are sent only when you explicitly ask about them (or for categorization).',
-    },
-    { value: 'detailed', label: 'Detailed analysis', detail: 'Merchant and category names may be included in insights.' },
-  ];
+  const clearKey = async () => {
+    const ok = await confirm({
+      title: 'Clear your DeepSeek API key?',
+      message: 'AI features stop working until you add a key again. Your data stays on this device.',
+      confirmLabel: 'Clear key',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setKeyDraft('');
+    updateAi('ai', { apiKey: '' });
+    toast.show('API key removed');
+  };
+
+  const hasKey = Boolean(ai.apiKey.trim());
+  const statusWord = !ai.enabled ? 'Off' : hasKey ? 'Ready' : 'No key';
+  const statusTone = !ai.enabled ? 'neutral' : hasKey ? 'positive' : 'warning';
+  const confirmationDetail =
+    CONFIRMATION_MODES.find((option) => option.value === ai.confirmationMode)?.detail ?? CONFIRMATION_MODES[0]!.detail;
 
   return (
     <ScrollScreen>
       <ScreenHeader title="AI & Automation" subtitle="DeepSeek explanations + natural-language money entry" />
 
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: layout.sectionGap }}>
         <ListGroup title="Features">
+          <ListRow
+            title="AI status"
+            value={<StatusLabel label={statusWord} tone={statusTone} />}
+          />
+          <SettingSwitch
+            title="Enable AI"
+            subtitle="Turns on DeepSeek explanations and AI features. Local tools keep working when off."
+            value={ai.enabled}
+            onValueChange={(value) => updateAi('ai', { enabled: value })}
+          />
           <SettingSwitch
             title="AI assistant"
             subtitle="Financial Intelligence screen and explanations"
-            value={ai.enabled}
-            onValueChange={(value) => updateAi('ai', { enabled: value })}
+            value={ai.assistant}
+            onValueChange={(value) => updateAi('ai', { assistant: value })}
           />
           <SettingSwitch
             title="AI categorization"
@@ -96,7 +203,7 @@ export default function AiSettingsScreen() {
           />
           <SettingSwitch
             title="Affordability explanations"
-            subtitle="'Can I afford this?' answers"
+            subtitle="“Can I afford this?” answers"
             value={ai.affordability}
             onValueChange={(value) => updateAi('ai', { affordability: value })}
           />
@@ -108,25 +215,16 @@ export default function AiSettingsScreen() {
           />
         </ListGroup>
 
-        <ListGroup title="AI Quick Entry">
+        <ListGroup title="AI quick entry">
           <SettingSwitch
             title="AI quick entry"
             subtitle="Type “Spent 450 at Zomato” and Wallnut builds the transaction"
             value={ai.quickEntry}
             onValueChange={(value) => updateAi('ai', { quickEntry: value })}
           />
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <AppText variant="captionMedium" tone="secondary">
-              Confirmation mode
-            </AppText>
-            <Row gap="sm" wrap>
-              {(
-                [
-                  { value: 'always', label: 'Always confirm', detail: 'Show the full review card before anything is saved.' },
-                  { value: 'smart', label: 'Smart', detail: 'One-tap card for simple transactions; full review for transfers, debts, splits and large amounts.' },
-                  { value: 'auto', label: 'Auto-save', detail: 'Trusted quick save for simple, high-confidence transactions (with undo). Transfers, debts, splits and large amounts still confirm.' },
-                ] as const
-              ).map((option) => (
+          <ControlBlock label="Confirmation mode" helper={confirmationDetail}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+              {CONFIRMATION_MODES.map((option) => (
                 <Chip
                   key={option.value}
                   label={option.label}
@@ -134,17 +232,8 @@ export default function AiSettingsScreen() {
                   onPress={() => updateAi('ai', { confirmationMode: option.value })}
                 />
               ))}
-            </Row>
-            <AppText variant="caption" tone="muted">
-              {(
-                {
-                  always: 'Show the full review card before anything is saved.',
-                  smart: 'One-tap card for simple transactions; full review for transfers, debts, splits and large amounts.',
-                  auto: 'Trusted quick save for simple, high-confidence transactions (with undo). Transfers, debts, splits and large amounts still confirm.',
-                } as const
-              )[ai.confirmationMode]}
-            </AppText>
-          </View>
+            </View>
+          </ControlBlock>
           <SettingSwitch
             title="AI suggestions"
             subtitle="Example phrases while you type"
@@ -157,14 +246,13 @@ export default function AiSettingsScreen() {
             value={ai.shareContext}
             onValueChange={(value) => updateAi('ai', { shareContext: value })}
           />
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.xs }}>
-            <Row justify="space-between">
-              <AppText variant="bodySmall" tone="secondary">
-                AI provider
+          <View style={{ paddingVertical: d.space.item, gap: d.space.micro }}>
+            <InfoRow label="AI provider">
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                {ai.provider === 'deepseek' ? 'DeepSeek' : ai.provider}
               </AppText>
-              <AppText variant="bodyMedium">{ai.provider === 'deepseek' ? 'DeepSeek' : ai.provider}</AppText>
-            </Row>
-            <AppText variant="caption" tone="muted">
+            </InfoRow>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               AI interprets the sentence; Wallnut's financial engine validates and saves. The model can never write to the
               database directly.
             </AppText>
@@ -172,101 +260,144 @@ export default function AiSettingsScreen() {
         </ListGroup>
 
         <ListGroup title="DeepSeek">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.lg }}>
-            <View style={{ gap: theme.spacing.xs }}>
-              <AppText variant="captionMedium" tone="secondary">
-                API key
-              </AppText>
-              <View
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: theme.spacing.sm,
-                  backgroundColor: theme.colors.inputBackground,
-                  borderRadius: theme.radius.md,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.colors.border,
-                  paddingHorizontal: theme.spacing.lg,
-                  minHeight: 46,
-                }}>
-                <TextInput
-                  value={keyDraft}
-                  onChangeText={setKeyDraft}
-                  onBlur={saveKey}
-                  onSubmitEditing={saveKey}
-                  placeholder="sk-…"
-                  placeholderTextColor={theme.colors.muted}
-                  secureTextEntry={!reveal}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ flex: 1, color: theme.colors.text, fontFamily: theme.typography.body.fontFamily, fontSize: 15, paddingVertical: 8 }}
+          <View style={{ paddingVertical: d.space.item, gap: d.space.block }}>
+            <ContractField
+              label="API key"
+              value={keyDraft}
+              onChangeText={setKeyDraft}
+              onBlur={saveKey}
+              onSubmitEditing={saveKey}
+              placeholder="sk-…"
+              secureTextEntry={!reveal}
+              autoCapitalize="none"
+              autoCorrect={false}
+              helper="Stored only in Wallnut's local database on this device. Never bundled into the app or sent anywhere except DeepSeek."
+              suffix={
+                <IconButton
+                  icon={reveal ? 'eye-off-outline' : 'eye-outline'}
+                  onPress={() => setReveal((value) => !value)}
+                  accessibilityLabel={reveal ? 'Hide API key' : 'Show API key'}
                 />
-                <Pressable onPress={() => setReveal((value) => !value)} hitSlop={8}>
-                  <Ionicons name={reveal ? 'eye-off-outline' : 'eye-outline'} size={17} color={theme.colors.muted} />
-                </Pressable>
-                {keyDraft !== ai.apiKey ? <Button label="Save" size="sm" onPress={saveKey} /> : null}
-              </View>
-              <AppText variant="caption" tone="muted">
-                Stored only in Wallnut's local database on this device. Never bundled into the app or sent anywhere except
-                DeepSeek.
-              </AppText>
+              }
+            />
+            {keyDraft !== ai.apiKey ? (
+              <Button label="Save" variant="secondary" onPress={saveKey} style={{ alignSelf: 'flex-start' }} />
+            ) : null}
+            <ContractField
+              label="Model"
+              value={ai.model}
+              onChangeText={(value) => updateAi('ai', { model: value })}
+              placeholder="deepseek-chat"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <ContractField
+              label="Base URL"
+              value={ai.baseUrl}
+              onChangeText={(value) => updateAi('ai', { baseUrl: value })}
+              placeholder="https://api.deepseek.com"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
+              <Button
+                label={testing ? 'Testing…' : 'Test connection'}
+                variant="secondary"
+                onPress={() => void test()}
+                disabled={testing || !hasKey}
+              />
             </View>
-
-            <Field label="Model" value={ai.model} onChangeText={(value) => updateAi('ai', { model: value })} placeholder="deepseek-chat" />
-            <Field label="Base URL" value={ai.baseUrl} onChangeText={(value) => updateAi('ai', { baseUrl: value })} placeholder="https://api.deepseek.com" />
-
-            <Row gap="sm">
-              <Button label={testing ? 'Testing…' : 'Test connection'} variant="secondary" onPress={() => void test()} disabled={testing || !ai.apiKey.trim()} />
-            </Row>
           </View>
         </ListGroup>
 
         <ListGroup title="Privacy">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row gap="sm" wrap>
-              {privacyOptions.map((option) => (
-                <Chip
-                  key={option.value}
-                  label={option.label}
-                  selected={ai.privacy === option.value}
-                  onPress={() => updateAi('ai', { privacy: option.value })}
-                />
-              ))}
-            </Row>
-            <AppText variant="caption" tone="muted">
-              {privacyOptions.find((option) => option.value === ai.privacy)?.detail}
-            </AppText>
-          </View>
+          {PRIVACY_OPTIONS.map((option) => {
+            const selected = ai.privacy === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                onPress={() => updateAi('ai', { privacy: option.value })}
+                accessibilityRole="radio"
+                accessibilityLabel={`${option.label}. ${option.detail}`}
+                accessibilityState={{ checked: selected, selected }}
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'flex-start',
+                  gap: d.space.item,
+                  minHeight: d.size.ledgerRowTwoLine,
+                  paddingVertical: d.space.item,
+                  backgroundColor: pressed ? d.color.pressed : 'transparent',
+                })}>
+                <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                  <AppText variant="row" style={{ color: d.color.ink }}>
+                    {option.label}
+                  </AppText>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                    {option.detail}
+                  </AppText>
+                </View>
+                {selected ? (
+                  <Ionicons
+                    name="checkmark-circle"
+                    size={d.size.iconRow}
+                    color={d.color.primary}
+                    accessible={false}
+                  />
+                ) : (
+                  <View style={{ width: d.size.iconRow, height: d.size.iconRow }} />
+                )}
+              </Pressable>
+            );
+          })}
         </ListGroup>
 
         <ListGroup title="Usage & cache">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row justify="space-between">
-              <AppText variant="bodySmall" tone="secondary">
-                Requests this month
+          <ListRow
+            title="Requests this month"
+            value={
+              <AppText variant="money" style={{ color: d.color.ink }}>
+                {ai.usageCount}
               </AppText>
-              <AppText variant="numericSmall">{ai.usageCount}</AppText>
-            </Row>
-            <Row justify="space-between">
-              <AppText variant="bodySmall" tone="secondary">
-                Estimated cost
+            }
+          />
+          <ListRow
+            title="Estimated cost"
+            value={
+              <AppText variant="money" style={{ color: d.color.ink }}>
+                {`$${ai.estimatedCostUsd.toFixed(3)}`}
               </AppText>
-              <AppText variant="numericSmall">${ai.estimatedCostUsd.toFixed(3)}</AppText>
-            </Row>
-            <AppText variant="caption" tone="muted">
-              Estimates use DeepSeek's published token prices. Identical requests are served from the local cache and cost
-              nothing.
-            </AppText>
-            <Button
-              label={clearing ? 'Clearing…' : 'Clear AI cache'}
-              variant="secondary"
-              onPress={() => void clearCache()}
-              disabled={clearing}
-            />
-          </View>
+            }
+          />
+          <ControlBlock helper="Estimates use DeepSeek's published token prices. Identical requests are served from the local cache and cost nothing.">
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
+              <Button
+                label={clearing ? 'Clearing…' : 'Clear AI cache'}
+                variant="secondary"
+                onPress={() => void clearCache()}
+                disabled={clearing}
+              />
+            </View>
+          </ControlBlock>
         </ListGroup>
 
-        <AppText variant="caption" tone="muted" style={{ paddingHorizontal: theme.spacing.xs, paddingBottom: theme.spacing.xl }}>
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Remove API key
+          </AppText>
+          <AppText variant="body" style={{ color: d.color.mutedInk }}>
+            Removing the key stops DeepSeek requests until you add one again. Cached answers and every local feature keep
+            working.
+          </AppText>
+          <Button
+            label="Clear API key"
+            variant="danger"
+            disabled={!hasKey && !keyDraft.trim()}
+            onPress={() => void clearKey()}
+            style={{ alignSelf: 'flex-start' }}
+          />
+        </View>
+
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
           Wallnut's financial engine calculates every number; DeepSeek only explains them. AI is optional and the app works
           fully without it.
         </AppText>

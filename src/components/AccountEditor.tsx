@@ -5,7 +5,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/theme/theme';
 import { AppText, MoneyText } from './ui/text';
 import { Button, Chip, IconButton, SettingSwitch } from './ui/controls';
-import { BottomSheet, Field, PickerSheet } from './ui/sheets';
+import { Field as InputField } from './ui/primitives';
+import { BottomSheet, PickerSheet } from './ui/sheets';
 import { ColorField } from './ui/ColorField';
 import { Row } from './ui/layout';
 import { confirm } from './ui/confirm';
@@ -103,6 +104,7 @@ function defaultColorForType(type: AccountType): string {
 
 export function AccountEditor({ visible, onClose, account, defaultGroupId }: AccountEditorProps) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const editing = Boolean(account);
 
@@ -281,24 +283,38 @@ export function AccountEditor({ visible, onClose, account, defaultGroupId }: Acc
       title={editing ? 'Edit account' : 'New account'}
       maxHeightRatio={0.92}
       footer={
-        <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
+        <View style={{ flexDirection: 'row', gap: d.size.chipGap }}>
           {account ? (
             <>
-              <IconButton icon={account.isArchived ? 'refresh-outline' : 'archive-outline'} onPress={archive} size={44} background={theme.m3.color.surfaceContainerHighest} accessibilityLabel="Archive" />
-              <IconButton icon="trash-outline" onPress={remove} size={44} background={theme.m3.color.errorContainer} color={theme.m3.color.error} accessibilityLabel="Delete" />
+              <IconButton
+                icon={account.isArchived ? 'refresh-outline' : 'archive-outline'}
+                onPress={archive}
+                size={d.size.touchTarget}
+                background={d.color.mutedSurface}
+                color={d.color.ink}
+                accessibilityLabel="Archive account"
+              />
+              <IconButton
+                icon="trash-outline"
+                onPress={remove}
+                size={d.size.touchTarget}
+                background={d.color.expenseSoft}
+                color={d.color.expense}
+                accessibilityLabel="Delete account"
+              />
             </>
           ) : null}
           <Button label={editing ? 'Save account' : 'Create account'} onPress={submit} loading={busy} style={{ flex: 1 }} />
         </View>
       }>
-      <View style={{ gap: theme.spacing.lg }}>
-        <Field label="Account name" value={name} onChangeText={setName} placeholder="e.g. Kotak Bank" autoFocus={!editing} />
+      <View style={{ gap: d.space.block }}>
+        <InputField label="Account name" value={name} onChangeText={setName} placeholder="e.g. Kotak Bank" autoFocus={!editing} />
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="titleSmall" tone="secondary">
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
             Type
           </AppText>
-          <Row gap="sm" wrap>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
             {ACCOUNT_TYPES.map((entry) => (
               <Chip
                 key={entry}
@@ -313,36 +329,32 @@ export function AccountEditor({ visible, onClose, account, defaultGroupId }: Acc
                 }}
               />
             ))}
-          </Row>
+          </View>
         </View>
 
-        <Field label="Institution (optional)" value={institution} onChangeText={setInstitution} placeholder="e.g. HDFC Bank" />
+        <InputField label="Institution (optional)" value={institution} onChangeText={setInstitution} placeholder="e.g. HDFC Bank" />
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="titleSmall" tone="secondary">
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
             Appearance
           </AppText>
-          <Row gap="md" align="center">
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.item }}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Choose account icon"
               onPress={() => setIconPickerOpen(true)}
-              style={{
+              style={({ pressed }) => ({
                 width: 56,
                 height: 56,
-                borderRadius: theme.radius.lg,
-                backgroundColor: `${color}22`,
+                borderRadius: d.shape.input,
+                backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
                 alignItems: 'center',
                 justifyContent: 'center',
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: `${color}55`,
-              }}>
-              <Ionicons name={icon} size={26} color={color} />
+              })}>
+              <Ionicons name={icon} size={28} color={color} />
             </Pressable>
-            <View style={{ flex: 1 }}>
-              <Button label="Change icon" variant="secondary" icon="apps-outline" onPress={() => setIconPickerOpen(true)} fullWidth />
-            </View>
-          </Row>
+            <Button label="Change icon" variant="secondary" icon="apps-outline" onPress={() => setIconPickerOpen(true)} style={{ flex: 1 }} />
+          </View>
           <ColorField
             value={color}
             onChange={setColor}
@@ -355,111 +367,119 @@ export function AccountEditor({ visible, onClose, account, defaultGroupId }: Acc
           variant="secondary"
           icon="folder-outline"
           onPress={() => setGroupPickerOpen(true)}
+          fullWidth
         />
 
-        {!editing ? (
-          <Field
-            label="Opening balance"
-            value={openingBalance}
-            onChangeText={setOpeningBalance}
-            keyboardType="decimal-pad"
-            prefix={money.currency === 'INR' ? '₹' : money.currency}
-            money
-          />
-        ) : (
-          <Field
-            label="Initial balance (ledger start)"
-            value={openingBalance}
-            onChangeText={setOpeningBalance}
-            keyboardType="decimal-pad"
-            prefix={money.currency === 'INR' ? '₹' : money.currency}
-            money
-          />
-        )}
+        <InputField
+          label={!editing ? 'Opening balance' : 'Initial balance (ledger start)'}
+          value={openingBalance}
+          onChangeText={setOpeningBalance}
+          keyboardType="decimal-pad"
+          prefix={money.currency === 'INR' ? '₹' : money.currency}
+        />
 
         {isCard ? (
-          <View style={{ gap: theme.spacing.md, padding: theme.spacing.lg, borderRadius: theme.m3.shape.medium, backgroundColor: theme.m3.color.surfaceContainerHighest }}>
-            <Row gap="sm">
-              <Ionicons name="card-outline" size={16} color={theme.m3.color.onSurfaceVariant} />
-              <AppText variant="titleSmall" tone="secondary">
-                Credit card details
-              </AppText>
-            </Row>
-            <Field label="Credit limit" value={creditLimit} onChangeText={setCreditLimit} keyboardType="decimal-pad" prefix={money.currency === 'INR' ? '₹' : money.currency} money />
-            <Row gap="sm">
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Credit card details
+            </AppText>
+            <InputField
+              label="Credit limit"
+              value={creditLimit}
+              onChangeText={setCreditLimit}
+              keyboardType="decimal-pad"
+              prefix={money.currency === 'INR' ? '₹' : money.currency}
+            />
+            <Row gap="sm" align="flex-start">
               <View style={{ flex: 1 }}>
-                <Field label="Statement day" value={statementDay} onChangeText={setStatementDay} keyboardType="numeric" placeholder="e.g. 12" />
+                <InputField label="Statement day" value={statementDay} onChangeText={setStatementDay} keyboardType="numeric" placeholder="e.g. 12" />
               </View>
               <View style={{ flex: 1 }}>
-                <Field label="Payment due day" value={paymentDueDay} onChangeText={setPaymentDueDay} keyboardType="numeric" placeholder="e.g. 28" />
+                <InputField label="Payment due day" value={paymentDueDay} onChangeText={setPaymentDueDay} keyboardType="numeric" placeholder="e.g. 28" />
               </View>
             </Row>
-            <Field label="Minimum payment" value={minimumPayment} onChangeText={setMinimumPayment} keyboardType="decimal-pad" prefix={money.currency === 'INR' ? '₹' : money.currency} money />
+            <InputField
+              label="Minimum payment"
+              value={minimumPayment}
+              onChangeText={setMinimumPayment}
+              keyboardType="decimal-pad"
+              prefix={money.currency === 'INR' ? '₹' : money.currency}
+            />
           </View>
         ) : null}
 
         {isInvestment ? (
-          <View style={{ gap: theme.spacing.md, padding: theme.spacing.lg, borderRadius: theme.m3.shape.medium, backgroundColor: theme.m3.color.surfaceContainerHighest }}>
-            <Row gap="sm">
-              <Ionicons name="trending-up-outline" size={16} color={theme.m3.color.onSurfaceVariant} />
-              <AppText variant="titleSmall" tone="secondary">
-                Investment details
-              </AppText>
-            </Row>
-            <View style={{ gap: theme.spacing.sm }}>
-              <AppText variant="bodyMedium" tone="muted">
-                Asset class
-              </AppText>
-              <Row gap="sm" wrap>
-                {INVESTMENT_TYPES.map((entry) => (
-                  <Chip key={entry} label={entry.replace('_', ' ')} selected={investmentType === entry} onPress={() => setInvestmentType(entry)} />
-                ))}
-              </Row>
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Investment details
+            </AppText>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Asset class
+            </AppText>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+              {INVESTMENT_TYPES.map((entry) => (
+                <Chip key={entry} label={entry.replace('_', ' ')} selected={investmentType === entry} onPress={() => setInvestmentType(entry)} />
+              ))}
             </View>
-            <Field label="Invested (cost basis)" value={costBasis} onChangeText={setCostBasis} keyboardType="decimal-pad" prefix={money.currency === 'INR' ? '₹' : money.currency} money />
-            <Field label="Current value" value={currentValue} onChangeText={setCurrentValue} keyboardType="decimal-pad" prefix={money.currency === 'INR' ? '₹' : money.currency} money />
-            <AppText variant="bodyMedium" tone="muted">
+            <InputField
+              label="Invested (cost basis)"
+              value={costBasis}
+              onChangeText={setCostBasis}
+              keyboardType="decimal-pad"
+              prefix={money.currency === 'INR' ? '₹' : money.currency}
+            />
+            <InputField
+              label="Current value"
+              value={currentValue}
+              onChangeText={setCurrentValue}
+              keyboardType="decimal-pad"
+              prefix={money.currency === 'INR' ? '₹' : money.currency}
+            />
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               Updating the current value records a valuation adjustment — your ledger history stays intact.
             </AppText>
           </View>
         ) : null}
 
         {isLoan || isMortgage ? (
-          <View style={{ gap: theme.spacing.md, padding: theme.spacing.lg, borderRadius: theme.m3.shape.medium, backgroundColor: theme.m3.color.surfaceContainerHighest }}>
-            <Row gap="sm">
-              <Ionicons name={isMortgage ? 'home-outline' : 'document-outline'} size={16} color={theme.m3.color.onSurfaceVariant} />
-              <AppText variant="titleSmall" tone="secondary">
-                {isMortgage ? 'Mortgage details' : 'Loan details'}
-              </AppText>
-            </Row>
-            <Field label="Payment due day" value={paymentDueDay} onChangeText={setPaymentDueDay} keyboardType="numeric" placeholder="e.g. 5" />
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              {isMortgage ? 'Mortgage details' : 'Loan details'}
+            </AppText>
+            <InputField label="Payment due day" value={paymentDueDay} onChangeText={setPaymentDueDay} keyboardType="numeric" placeholder="e.g. 5" />
           </View>
         ) : null}
 
-        <View style={{ borderRadius: theme.m3.shape.medium, backgroundColor: theme.m3.color.surfaceContainerHighest, overflow: 'hidden' }}>
-          <SettingSwitch title="Count in net worth" value={includeInNetWorth} onValueChange={setIncludeInNetWorth} />
-          <SettingSwitch
-            title="Count in total balance"
-            subtitle="Day-to-day spendable balance"
-            value={includeInTotalBalance}
-            onValueChange={setIncludeInTotalBalance}
-          />
-          <SettingSwitch title="Include in cash flow" value={includeInCashFlow} onValueChange={setIncludeInCashFlow} />
-          <SettingSwitch title="Show on dashboard" value={visibleOnDashboard} onValueChange={setVisibleOnDashboard} />
-          <SettingSwitch
-            title="Hide when adding transactions"
-            subtitle="Keep zero-value or closed accounts out of the composer"
-            value={hiddenFromTransactionCreation}
-            onValueChange={setHiddenFromTransactionCreation}
-          />
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Included in
+          </AppText>
+          <View>
+            {[
+              { key: 'netWorth', title: 'Count in net worth', value: includeInNetWorth, onChange: setIncludeInNetWorth },
+              { key: 'total', title: 'Count in total balance', subtitle: 'Day-to-day spendable balance', value: includeInTotalBalance, onChange: setIncludeInTotalBalance },
+              { key: 'cash', title: 'Include in cash flow', value: includeInCashFlow, onChange: setIncludeInCashFlow },
+              { key: 'dashboard', title: 'Show on dashboard', value: visibleOnDashboard, onChange: setVisibleOnDashboard },
+              { key: 'composer', title: 'Hide when adding transactions', subtitle: 'Keep zero-value or closed accounts out of the composer', value: hiddenFromTransactionCreation, onChange: setHiddenFromTransactionCreation },
+            ].map((entry, index) => (
+              <View
+                key={entry.key}
+                style={{
+                  borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+                  borderTopColor: d.color.divider,
+                }}>
+                <SettingSwitch title={entry.title} subtitle={entry.subtitle} value={entry.value} onValueChange={entry.onChange} />
+              </View>
+            ))}
+          </View>
         </View>
 
         {editing ? (
-          <Row justify="space-between">
-            <AppText variant="bodyMedium" tone="muted">
+          <Row justify="space-between" style={{ minHeight: 48 }}>
+            <AppText variant="body" style={{ color: d.color.mutedInk }}>
               Current balance
             </AppText>
-            <MoneyText amount={account?.currentBalance ?? 0} variant="numericCaption" tone={isLiability(type) ? 'negative' : 'neutral'} />
+            <MoneyText amount={account?.currentBalance ?? 0} variant="money" tone={isLiability(type) ? 'negative' : 'neutral'} />
           </Row>
         ) : null}
       </View>

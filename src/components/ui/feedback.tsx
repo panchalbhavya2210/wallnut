@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePathname } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   Easing,
   FadeIn,
@@ -11,23 +12,29 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { useUiStore, type ToastMessage } from '@/stores/ui.store';
-import { isPrimaryRoute } from '@/utils/routes';
+import { BOTTOM_NAV_HEIGHT, shouldShowBottomNav } from '@/utils/routes';
 import { AppText } from './text';
 import { Button } from './controls';
 import type { IconName } from './layout';
 
 /* ------------------------------- Empty state ------------------------------- */
 
+/**
+ * True empty state (§11): one short heading, one useful sentence, one action.
+ * No decorative icon tile; 48 dp top breathing room.
+ */
 export function EmptyState({
-  icon = 'sparkles-outline',
+  icon: _icon = 'sparkles-outline',
   title,
   message,
   actionLabel,
   onAction,
   compact,
 }: {
+  /** @deprecated decorative empty-state icons are not used in the contract. */
   icon?: IconName;
   title: string;
   message?: string;
@@ -36,37 +43,27 @@ export function EmptyState({
   compact?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
+  void _icon;
   return (
     <View
       style={{
         alignItems: 'center',
         justifyContent: 'center',
-        paddingVertical: compact ? theme.spacing.xxl : theme.spacing.colossal,
-        paddingHorizontal: theme.spacing.xl,
-        gap: theme.spacing.sm,
+        paddingTop: compact ? d.space.section : d.space.empty,
+        paddingBottom: d.space.section,
+        gap: d.space.related,
       }}>
-      <View
-        style={{
-          width: 52,
-          height: 52,
-          borderRadius: theme.radius.lg,
-          backgroundColor: theme.colors.neutralSoft,
-          alignItems: 'center',
-          justifyContent: 'center',
-          marginBottom: theme.spacing.xs,
-        }}>
-        <Ionicons name={icon} size={24} color={theme.colors.muted} />
-      </View>
-      <AppText variant="titleSmall" style={{ textAlign: 'center' }}>
+      <AppText variant="section" style={{ textAlign: 'center', color: d.color.ink }}>
         {title}
       </AppText>
       {message ? (
-        <AppText variant="bodySmall" tone="muted" style={{ textAlign: 'center', maxWidth: 280 }}>
+        <AppText variant="body" style={{ textAlign: 'center', maxWidth: 320, color: d.color.mutedInk }}>
           {message}
         </AppText>
       ) : null}
       {actionLabel && onAction ? (
-        <Button label={actionLabel} onPress={onAction} size="sm" style={{ marginTop: theme.spacing.sm }} />
+        <Button label={actionLabel} onPress={onAction} variant="primary" style={{ marginTop: d.space.related }} />
       ) : null}
     </View>
   );
@@ -74,13 +71,25 @@ export function EmptyState({
 
 /* ------------------------------- Loading block ------------------------------ */
 
+/**
+ * Initial local load placeholder (§11): static geometry-matching blocks, never
+ * an animated spinner or a flashing ₹0. Callers show this after the 200 ms
+ * initial-load threshold.
+ */
 export function LoadingBlock({ label }: { label?: string }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={{ paddingVertical: theme.spacing.colossal, alignItems: 'center', gap: theme.spacing.md }}>
-      <ActivityIndicator color={theme.colors.accent.base} />
+    <View
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel={label ?? 'Loading'}
+      style={{ paddingVertical: d.space.section, gap: d.space.item }}>
+      <View style={{ height: 72, borderRadius: d.shape.panel, backgroundColor: d.color.mutedSurface }} />
+      <View style={{ height: 56, borderRadius: d.shape.input, backgroundColor: d.color.mutedSurface }} />
+      <View style={{ height: 56, borderRadius: d.shape.input, backgroundColor: d.color.mutedSurface }} />
       {label ? (
-        <AppText variant="bodySmall" tone="muted">
+        <AppText variant="meta" tone="muted">
           {label}
         </AppText>
       ) : null}
@@ -92,25 +101,26 @@ export function LoadingBlock({ label }: { label?: string }) {
 
 export function ErrorBlock({ message, onRetry }: { message: string; onRetry?: () => void }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <View
+      accessibilityRole="alert"
       style={{
-        margin: theme.spacing.lg,
-        padding: theme.spacing.lg,
-        borderRadius: theme.radius.lg,
-        backgroundColor: theme.colors.negativeSoft,
-        gap: theme.spacing.sm,
+        padding: d.space.block,
+        borderRadius: d.shape.panel,
+        backgroundColor: d.color.expenseSoft,
+        gap: d.space.related,
       }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-        <Ionicons name="alert-circle-outline" size={18} color={theme.colors.negative} />
-        <AppText variant="bodyMedium" tone="negative">
-          Something went wrong
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
+        <Ionicons name="alert-circle-outline" size={d.size.iconRow} color={d.color.expense} accessible={false} />
+        <AppText variant="row" style={{ color: d.color.expense, flex: 1 }}>
+          Couldn’t load this
         </AppText>
       </View>
-      <AppText variant="bodySmall" tone="secondary">
+      <AppText variant="body" style={{ color: d.color.ink }}>
         {message}
       </AppText>
-      {onRetry ? <Button label="Try again" variant="secondary" size="sm" onPress={onRetry} /> : null}
+      {onRetry ? <Button label="Try again" variant="secondary" onPress={onRetry} /> : null}
     </View>
   );
 }
@@ -133,32 +143,36 @@ export function InfoBanner({
   onAction?: () => void;
 }) {
   const theme = useTheme();
-  const color = tone === 'warning' ? theme.colors.warning : tone === 'negative' ? theme.colors.negative : theme.colors.accent.base;
+  const d = theme.design;
+  const color = tone === 'warning' ? d.color.warning : tone === 'negative' ? d.color.expense : d.color.primary;
+  const bg = tone === 'warning' ? d.color.warningSoft : tone === 'negative' ? d.color.expenseSoft : d.color.focal;
   return (
     <View
       style={{
         flexDirection: 'row',
-        gap: theme.spacing.md,
-        padding: theme.spacing.lg,
-        borderRadius: theme.radius.lg,
-        backgroundColor: `${color}14`,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: `${color}44`,
+        gap: d.space.item,
+        padding: d.space.block,
+        borderRadius: d.shape.panel,
+        backgroundColor: bg,
         alignItems: 'flex-start',
       }}>
-      <Ionicons name={icon} size={18} color={color} style={{ marginTop: 1 }} />
-      <View style={{ flex: 1, gap: 3 }}>
+      <Ionicons name={icon} size={d.size.iconRow} color={tone === 'accent' ? d.color.onFocal : color} style={{ marginTop: 1 }} accessible={false} />
+      <View style={{ flex: 1, gap: d.space.tight }}>
         {title ? (
-          <AppText variant="bodyMedium" style={{ color }}>
+          <AppText variant="row" style={{ color: tone === 'accent' ? d.color.onFocal : color }}>
             {title}
           </AppText>
         ) : null}
-        <AppText variant="bodySmall" tone="secondary">
+        <AppText variant="body" style={{ color: tone === 'accent' ? d.color.onFocal : d.color.ink }}>
           {message}
         </AppText>
         {actionLabel && onAction ? (
-          <Pressable onPress={onAction} hitSlop={8} style={{ marginTop: 4 }}>
-            <AppText variant="captionMedium" style={{ color }}>
+          <Pressable
+            onPress={onAction}
+            accessibilityRole="button"
+            accessibilityLabel={actionLabel}
+            style={{ minHeight: d.size.touchTarget, justifyContent: 'center', alignSelf: 'flex-start' }}>
+            <AppText variant="action" style={{ color: tone === 'accent' ? d.color.onFocal : color }}>
               {actionLabel}
             </AppText>
           </Pressable>
@@ -171,20 +185,20 @@ export function InfoBanner({
 /* ---------------------------------- Toast ---------------------------------- */
 
 /**
- * Saving feedback should feel like a receipt being handed to you, not a
- * status bar. Each toast is a card: tone-tinted icon, a bold heading with the
- * muted detail underneath, an Undo pill when the action is reversible, and a
- * countdown line that shows exactly how long it will stay.
+ * Single visible snackbar (§07, §11) above the bottom obstruction. No stacked
+ * cards, no spring overshoot; Undo only when the operation is reversible.
  */
 export function ToastHost() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
+  const insets = useSafeAreaInsets();
   const pathname = usePathname();
   const toasts = useUiStore((state) => state.toasts);
   const dismissToast = useUiStore((state) => state.dismissToast);
-  // Material snackbars show one message at a time. Stacking several cards made
-  // every new toast push the previous one upward mid-spring — the "jumping
-  // alerts" bug. The newest message wins; it still auto-dismisses.
   const current = toasts[toasts.length - 1];
+  const navVisible = shouldShowBottomNav(pathname);
+  const bottom = (navVisible ? BOTTOM_NAV_HEIGHT + d.space.section : d.space.section) + insets.bottom;
 
   if (!current) return null;
 
@@ -195,8 +209,8 @@ export function ToastHost() {
         StyleSheet.absoluteFill,
         {
           justifyContent: 'flex-end',
-          paddingHorizontal: theme.spacing.lg,
-          paddingBottom: isPrimaryRoute(pathname) ? 156 : theme.spacing.xl,
+          paddingHorizontal: layout.gutter,
+          paddingBottom: bottom,
         },
       ]}>
       <ToastCard key={current.id} toast={current} onDismiss={() => dismissToast(current.id)} />
@@ -206,14 +220,11 @@ export function ToastHost() {
 
 function ToastCard({ toast, onDismiss }: { toast: ToastMessage; onDismiss: () => void }) {
   const theme = useTheme();
-  const c = theme.m3.color;
-  const reduceMotion = theme.motion.reduceMotion;
-  const color =
-    toast.tone === 'positive' ? c.positive : toast.tone === 'negative' ? c.error : c.inversePrimary;
-  const icon = toast.tone === 'positive' ? 'checkmark-circle' : toast.tone === 'negative' ? 'alert-circle' : 'information-circle';
+  const d = theme.design;
+  const reduceMotion = theme.design.motion.reduced || theme.motion.reduceMotion;
+  const icon =
+    toast.tone === 'positive' ? 'checkmark-circle' : toast.tone === 'negative' ? 'alert-circle' : 'information-circle';
 
-  // The countdown shrinks a hairline under the snackbar so the dismissal never
-  // feels abrupt — and Undo toasts visibly run out of time.
   const [barWidth, setBarWidth] = useState(0);
   const progress = useSharedValue(1);
   useEffect(() => {
@@ -224,8 +235,8 @@ function ToastCard({ toast, onDismiss }: { toast: ToastMessage; onDismiss: () =>
 
   return (
     <Animated.View
-      entering={reduceMotion ? undefined : FadeIn.duration(160)}
-      exiting={FadeOut.duration(140)}>
+      entering={reduceMotion ? undefined : FadeIn.duration(d.motion.disclosure)}
+      exiting={FadeOut.duration(d.motion.state)}>
       <Pressable
         onPress={onDismiss}
         accessibilityRole="alert"
@@ -233,38 +244,28 @@ function ToastCard({ toast, onDismiss }: { toast: ToastMessage; onDismiss: () =>
         style={{
           flexDirection: 'row',
           alignItems: 'center',
-          gap: theme.spacing.md,
-          backgroundColor: c.inverseSurface,
-          borderRadius: theme.m3.shape.extraSmall,
-          paddingHorizontal: theme.spacing.lg,
-          paddingVertical: theme.spacing.md + 2,
+          gap: d.space.item,
+          backgroundColor: d.color.ink,
+          borderRadius: d.shape.input,
+          paddingHorizontal: d.space.block,
+          paddingVertical: d.space.item,
+          minHeight: 56,
           overflow: 'hidden',
-          ...theme.shadow('md'),
         }}>
-        <View
-          style={{
-            width: 30,
-            height: 30,
-            borderRadius: 15,
-            backgroundColor: `${color}2A`,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}>
-          <Ionicons name={icon} size={17} color={color} />
-        </View>
+        <Ionicons name={icon} size={d.size.iconRow} color={d.color.canvas} accessible={false} />
 
-        <View style={{ flex: 1, gap: 1 }}>
+        <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
           {toast.title ? (
             <>
-              <AppText variant="bodyLarge" style={{ color: c.inverseOnSurface }} numberOfLines={1}>
+              <AppText variant="row" style={{ color: d.color.canvas }} numberOfLines={1}>
                 {toast.title}
               </AppText>
-              <AppText variant="bodyMedium" style={{ color: c.inverseOnSurface, opacity: 0.78 }} numberOfLines={2}>
+              <AppText variant="meta" style={{ color: d.color.canvas }} numberOfLines={2}>
                 {toast.text}
               </AppText>
             </>
           ) : (
-            <AppText variant="bodyLarge" style={{ color: c.inverseOnSurface }} numberOfLines={2}>
+            <AppText variant="body" style={{ color: d.color.canvas }} numberOfLines={2}>
               {toast.text}
             </AppText>
           )}
@@ -276,17 +277,18 @@ function ToastCard({ toast, onDismiss }: { toast: ToastMessage; onDismiss: () =>
               onDismiss();
               toast.onAction?.();
             }}
-            hitSlop={6}
             accessibilityRole="button"
+            accessibilityLabel={toast.actionLabel}
             style={({ pressed }) => ({
-              paddingHorizontal: 12,
-              height: 36,
-              borderRadius: theme.m3.shape.full,
+              minHeight: d.size.touchTarget,
+              paddingHorizontal: d.space.item,
+              borderRadius: d.shape.chip,
+              backgroundColor: d.color.focal,
               alignItems: 'center',
               justifyContent: 'center',
-              opacity: pressed ? 0.7 : 1,
+              opacity: pressed ? 0.75 : 1,
             })}>
-            <AppText variant="labelLarge" style={{ color: c.inversePrimary }}>
+            <AppText variant="action" style={{ color: d.color.onFocal }}>
               {toast.actionLabel}
             </AppText>
           </Pressable>
@@ -296,8 +298,8 @@ function ToastCard({ toast, onDismiss }: { toast: ToastMessage; onDismiss: () =>
           <View
             pointerEvents="none"
             onLayout={(event) => setBarWidth(event.nativeEvent.layout.width)}
-            style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 3 }}>
-            <Animated.View style={[{ height: 3, backgroundColor: c.inversePrimary, opacity: 0.55 }, barStyle]} />
+            style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 2 }}>
+            <Animated.View style={[{ height: 2, backgroundColor: d.color.canvas, opacity: 0.5 }, barStyle]} />
           </View>
         ) : null}
       </Pressable>
@@ -319,7 +321,7 @@ export function Appear({
   const theme = useTheme();
   if (theme.motion.reduceMotion) return <View style={style}>{children}</View>;
   return (
-    <Animated.View entering={FadeIn.delay(delay).duration(240)} style={style}>
+    <Animated.View entering={FadeIn.delay(delay).duration(theme.design.motion.disclosure)} style={style}>
       {children}
     </Animated.View>
   );

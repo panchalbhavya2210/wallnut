@@ -1,24 +1,29 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 import { router } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, KeyValueRow, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { Divider, IconName, KeyValueRow, ListGroup, ListRow, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { MetricPanel, Section } from '@/components/ui/primitives';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, ProgressBar } from '@/components/ui/controls';
-import { EmptyState, LoadingBlock } from '@/components/ui/feedback';
+import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
 import { ACCOUNT_TYPE_LABELS, getCreditCardInfo, isCreditLike, listAccounts } from '@/services/accounts.service';
-import { formatPercent } from '@/utils/money';
 
 /**
- * Credit report — every card, loan and mortgage with its outstanding balance,
- * limit/available credit, billing cycle and due date. Card payments are
- * transfers (never expenses) and the payment button opens a prefilled one.
+ * Credit report — Analysis template (DESIGN.md §06/§08): total outstanding as
+ * the focal answer with overall utilisation on one 8 dp labelled track, then
+ * each card, loan or mortgage with its available credit, due date and pay
+ * shortcuts. Card payments are transfers, never expenses.
  */
 export default function CreditReportScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
 
   const query = useQuery(async () => {
@@ -35,167 +40,258 @@ export default function CreditReportScreen() {
   const overallUtilisation = totalLimit > 0 ? (totalOutstanding / totalLimit) * 100 : null;
   const cycleSpend = data?.infos.reduce((sum, info) => sum + info.currentCycleSpend, 0) ?? 0;
 
+  const utilisationColor = (value: number) =>
+    value > 70 ? d.color.expense : value > 30 ? d.color.warning : d.color.income;
+
   return (
     <ScrollScreen>
       <ScreenHeader title="Credit report" subtitle="Cards, loans and mortgages" />
 
-      {query.loading || !data ? (
+      {query.error && !data ? (
+        <ErrorBlock message={query.error.message} onRetry={query.refresh} />
+      ) : query.loading || !data ? (
         <LoadingBlock label="Checking your credit…" />
       ) : data.infos.length === 0 ? (
         <EmptyState
-          icon="card-outline"
           title="No credit accounts"
           message="Add a credit card, loan or mortgage account to track outstanding balances, limits and due dates."
         />
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          <Card>
-            <AppText variant="label" tone="muted">
-              TOTAL OUTSTANDING
-            </AppText>
-            <AppText variant="numericLarge" style={{ marginTop: 6 }} tone={totalOutstanding > 0 ? 'negative' : 'positive'}>
-              {money.format(-totalOutstanding)}
-            </AppText>
-            {overallUtilisation !== null ? (
-              <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.sm }}>
-                <Row justify="space-between">
-                  <AppText variant="caption" tone="muted">
-                    Overall utilisation
-                  </AppText>
-                  <AppText variant="numericCaption" tone={overallUtilisation > 70 ? 'negative' : overallUtilisation > 30 ? 'warning' : 'positive'}>
-                    {formatPercent(overallUtilisation, 1)}
-                  </AppText>
-                </Row>
-                <ProgressBar
-                  progress={Math.min(100, overallUtilisation)}
-                  height={8}
-                  color={overallUtilisation > 70 ? theme.colors.negative : overallUtilisation > 30 ? theme.colors.warning : theme.colors.positive}
-                />
-              </View>
-            ) : null}
-            <View style={{ marginTop: theme.spacing.md }}>
-              <KeyValueRow label="Credit limit" value={<MoneyText amount={totalLimit} variant="numericBody" />} />
-              <KeyValueRow label="Available credit" value={<MoneyText amount={availableCredit} variant="numericBody" tone="positive" />} />
-              <KeyValueRow label="Spent this cycle" value={<MoneyText amount={cycleSpend} variant="numericBody" />} />
-              <KeyValueRow label="Accounts" value={String(data.infos.length)} />
-            </View>
-            <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-              Paying a card is a transfer, never spending — the purchase was already counted when it happened.
-            </AppText>
-          </Card>
-
-          {data.infos.map((info) => {
-            const account = info.account;
-            const colour = account.color ?? theme.colors.accent.base;
-            const utilisation = info.utilizationPercent;
-            return (
-              <Card key={account.id}>
-                <Pressable onPress={() => router.push(`/account/${account.id}` as never)}>
-                  <Row gap="md" justify="space-between">
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md, flex: 1 }}>
-                      <View
-                        style={{
-                          width: 38,
-                          height: 38,
-                          borderRadius: theme.radius.md,
-                          backgroundColor: `${colour}22`,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}>
-                        <AppText variant="numericCaption" style={{ color: colour }}>
-                          {ACCOUNT_TYPE_LABELS[account.type].slice(0, 1)}
-                        </AppText>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <AppText variant="bodyMedium" numberOfLines={1}>
-                          {account.name}
-                        </AppText>
-                        <AppText variant="caption" tone="muted">
-                          {account.institution ? `${account.institution} · ` : ''}
-                          {ACCOUNT_TYPE_LABELS[account.type]}
-                        </AppText>
-                      </View>
-                    </View>
-                    <MoneyText amount={account.currentBalance} variant="numericSmall" tone="negative" />
-                  </Row>
-                </Pressable>
-
-                {utilisation !== null ? (
-                  <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.sm }}>
-                    <Row justify="space-between">
-                      <AppText variant="caption" tone="muted">
-                        Utilisation
-                      </AppText>
-                      <AppText variant="numericCaption" tone={utilisation > 70 ? 'negative' : utilisation > 30 ? 'warning' : 'positive'}>
-                        {formatPercent(utilisation, 1)}
-                      </AppText>
-                    </Row>
-                    <ProgressBar
-                      progress={Math.min(100, utilisation)}
-                      height={6}
-                      color={utilisation > 70 ? theme.colors.negative : utilisation > 30 ? theme.colors.warning : theme.colors.positive}
-                    />
+        <View style={{ gap: layout.sectionGap }}>
+          <MetricPanel
+            variant="focal"
+            label="Total outstanding"
+            value={
+              <MoneyText
+                amount={-totalOutstanding}
+                variant="display"
+                tone="neutral"
+                style={{ color: d.color.onFocal }}
+              />
+            }
+            qualifier={`${data.infos.length} credit account${data.infos.length === 1 ? '' : 's'} · ${money.format(
+              availableCredit,
+            )} available`}
+            supporting={
+              overallUtilisation !== null ? (
+                <View style={{ gap: d.space.tight }}>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: d.space.related,
+                    }}>
+                    <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                      Overall utilisation
+                    </AppText>
+                    <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                      {money.percent(overallUtilisation, 1)} of limit
+                    </AppText>
                   </View>
-                ) : null}
-
-                <View style={{ marginTop: theme.spacing.md }}>
-                  {info.available !== null ? (
-                    <KeyValueRow label="Available" value={<MoneyText amount={info.available} variant="numericBody" tone="positive" />} />
-                  ) : null}
-                  {account.creditLimit ? (
-                    <KeyValueRow label="Limit" value={<MoneyText amount={account.creditLimit} variant="numericBody" />} />
-                  ) : null}
-                  {account.type === 'credit_card' ? (
-                    <>
-                      <KeyValueRow label="Current cycle spend" value={<MoneyText amount={info.currentCycleSpend} variant="numericBody" />} />
-                      <KeyValueRow label="Previous cycle" value={<MoneyText amount={info.previousCycleSpend} variant="numericBody" tone="muted" />} />
-                    </>
-                  ) : null}
-                  {info.minimumPayment ? (
-                    <KeyValueRow label="Minimum due" value={<MoneyText amount={info.minimumPayment} variant="numericBody" />} />
-                  ) : null}
-                  {account.statementDay ? <KeyValueRow label="Statement day" value={`${account.statementDay}th`} /> : null}
-                  {account.paymentDueDay ? (
-                    <KeyValueRow
-                      label="Payment due"
-                      value={info.dueDate ? info.dueDate.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : `${account.paymentDueDay}th`}
+                  {!money.hidden ? (
+                    <ProgressBar
+                      progress={Math.min(100, overallUtilisation)}
+                      height={d.size.progressTrack}
+                      color={utilisationColor(overallUtilisation)}
+                      trackColor={hexToRgba(d.color.onFocal, 0.16)}
                     />
                   ) : null}
                 </View>
+              ) : (
+                <AppText variant="body" style={{ color: d.color.onFocal }}>
+                  No credit limits set on these accounts.
+                </AppText>
+              )
+            }
+          />
 
-                {account.type === 'credit_card' && info.outstanding > 0 ? (
-                  <View style={{ flexDirection: 'row', gap: theme.spacing.sm, marginTop: theme.spacing.md }}>
-                    <Button
-                      label="Pay full"
-                      size="sm"
-                      variant="secondary"
-                      onPress={() =>
-                        router.push(
-                          `/transaction/new?type=transfer&to=${account.id}&amount=${info.outstanding}` as never,
-                        )
-                      }
+          <Section title="Summary">
+            <View style={{ gap: d.space.related }}>
+              <ListGroup>
+                <KeyValueRow
+                  label="Credit limit"
+                  value={<MoneyText amount={totalLimit} variant="money" tone="neutral" showSign={false} />}
+                />
+                <KeyValueRow
+                  label="Available credit"
+                  value={<MoneyText amount={availableCredit} variant="money" tone="positive" showSign={false} />}
+                />
+                <KeyValueRow
+                  label="Spent this cycle"
+                  value={<MoneyText amount={cycleSpend} variant="money" tone="neutral" showSign={false} />}
+                />
+                <KeyValueRow
+                  label="Accounts"
+                  value={<AppText variant="money" style={{ color: d.color.ink }}>{String(data.infos.length)}</AppText>}
+                />
+              </ListGroup>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Paying a card is a transfer, never spending — the purchase was already counted when it happened.
+              </AppText>
+            </View>
+          </Section>
+
+          <View style={{ gap: d.space.section }}>
+            {data.infos.map((info, index) => {
+              const account = info.account;
+              const utilisation = info.utilizationPercent;
+              return (
+                <React.Fragment key={account.id}>
+                  {index > 0 ? <Divider /> : null}
+                  <View style={{ gap: d.space.related }}>
+                    <ListRow
+                      title={account.name}
+                      subtitle={`${account.institution ? `${account.institution} · ` : ''}${ACCOUNT_TYPE_LABELS[account.type]}`}
+                      icon={(account.icon as IconName | null) ?? 'card-outline'}
+                      iconColor={account.color ?? d.color.primary}
+                      value={<MoneyText amount={account.currentBalance} variant="money" tone="negative" />}
+                      chevron
+                      onPress={() => router.push(`/account/${account.id}` as never)}
                     />
-                    {account.minimumPayment ? (
-                      <Button
-                        label="Pay minimum"
-                        size="sm"
-                        variant="ghost"
-                        onPress={() =>
-                          router.push(
-                            `/transaction/new?type=transfer&to=${account.id}&amount=${Math.min(account.minimumPayment ?? 0, info.outstanding)}` as never,
-                          )
-                        }
-                      />
+
+                    {utilisation !== null ? (
+                      <View style={{ gap: d.space.tight }}>
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: d.space.related,
+                          }}>
+                          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                            Utilisation
+                          </AppText>
+                          <AppText variant="meta" style={{ color: utilisationColor(utilisation) }}>
+                            {money.percent(utilisation, 1)} used
+                          </AppText>
+                        </View>
+                        {!money.hidden ? (
+                          <ProgressBar
+                            progress={Math.min(100, utilisation)}
+                            height={d.size.progressTrack}
+                            color={utilisationColor(utilisation)}
+                          />
+                        ) : null}
+                      </View>
+                    ) : null}
+
+                    <ListGroup>
+                      {info.available !== null ? (
+                        <KeyValueRow
+                          label="Available credit"
+                          value={<MoneyText amount={info.available} variant="money" tone="positive" showSign={false} />}
+                        />
+                      ) : null}
+                      {account.creditLimit ? (
+                        <KeyValueRow
+                          label="Credit limit"
+                          value={<MoneyText amount={account.creditLimit} variant="money" tone="neutral" showSign={false} />}
+                        />
+                      ) : null}
+                      {account.type === 'credit_card' ? (
+                        <KeyValueRow
+                          label="Current cycle spend"
+                          value={
+                            <MoneyText
+                              amount={info.currentCycleSpend}
+                              variant="money"
+                              tone="neutral"
+                              showSign={false}
+                            />
+                          }
+                        />
+                      ) : null}
+                      {account.type === 'credit_card' ? (
+                        <KeyValueRow
+                          label="Previous cycle"
+                          value={
+                            <MoneyText
+                              amount={info.previousCycleSpend}
+                              variant="money"
+                              tone="muted"
+                              showSign={false}
+                            />
+                          }
+                        />
+                      ) : null}
+                      {info.minimumPayment ? (
+                        <KeyValueRow
+                          label="Minimum due"
+                          value={
+                            <MoneyText
+                              amount={info.minimumPayment}
+                              variant="money"
+                              tone="neutral"
+                              showSign={false}
+                            />
+                          }
+                        />
+                      ) : null}
+                      {account.statementDay ? (
+                        <KeyValueRow
+                          label="Statement day"
+                          value={
+                            <AppText variant="body" style={{ color: d.color.ink }}>
+                              {`${account.statementDay}th`}
+                            </AppText>
+                          }
+                        />
+                      ) : null}
+                      {account.paymentDueDay ? (
+                        <KeyValueRow
+                          label="Payment due"
+                          value={
+                            <AppText variant="body" style={{ color: d.color.ink }}>
+                              {info.dueDate
+                                ? info.dueDate.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+                                : `${account.paymentDueDay}th`}
+                            </AppText>
+                          }
+                        />
+                      ) : null}
+                    </ListGroup>
+
+                    {account.type === 'credit_card' && info.outstanding > 0 ? (
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          flexWrap: 'wrap',
+                          gap: d.space.related,
+                          marginTop: d.space.tight,
+                        }}>
+                        <Button
+                          label="Pay full"
+                          variant="secondary"
+                          onPress={() =>
+                            router.push(
+                              `/transaction/new?type=transfer&to=${account.id}&amount=${info.outstanding}` as never,
+                            )
+                          }
+                        />
+                        {account.minimumPayment ? (
+                          <Button
+                            label="Pay minimum"
+                            variant="ghost"
+                            onPress={() =>
+                              router.push(
+                                `/transaction/new?type=transfer&to=${account.id}&amount=${Math.min(
+                                  account.minimumPayment ?? 0,
+                                  info.outstanding,
+                                )}` as never,
+                              )
+                            }
+                          />
+                        ) : null}
+                      </View>
                     ) : null}
                   </View>
-                ) : null}
-              </Card>
-            );
-          })}
+                </React.Fragment>
+              );
+            })}
+          </View>
         </View>
       )}
     </ScrollScreen>
   );
 }
-
-export const CreditReportStyles = StyleSheet.create({ hidden: { display: 'none' } });

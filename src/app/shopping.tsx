@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 
 import { useTheme } from '@/theme/theme';
-import { Card, IconName, ListRow, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { useDesignLayout } from '@/hooks/useDesignLayout';
+import { Card, Divider, IconName, ListGroup, ListRow, Row, ScrollScreen, ScreenHeader, SectionHeader } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, Chip, IconButton } from '@/components/ui/controls';
-import { EmptyState, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
+import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
 import { BottomSheet, Field, FormSheet, PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
@@ -37,6 +38,8 @@ import type { ShoppingListItem } from '@/db/schema';
  */
 export default function ShoppingScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -48,6 +51,9 @@ export default function ShoppingScreen() {
   const [itemPrice, setItemPrice] = useState('');
   const [itemQuantity, setItemQuantity] = useState('1');
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [itemError, setItemError] = useState<string | null>(null);
+  const [convertError, setConvertError] = useState<string | null>(null);
 
   const listsQuery = useQuery(() => listShoppingLists(true), []);
   const detailQuery = useQuery(() => (selectedId ? getShoppingList(selectedId) : Promise.resolve(null)), [selectedId]);
@@ -57,7 +63,7 @@ export default function ShoppingScreen() {
   const activeLists = (listsQuery.data ?? []).filter((list) => list.status === 'active');
   const completedLists = (listsQuery.data ?? []).filter((list) => list.status === 'completed');
   const detail = detailQuery.data;
-  const items = detail?.items ?? [];
+  const items = useMemo(() => detail?.items ?? [], [detail]);
   const total = useMemo(() => shoppingListTotal(items), [items]);
   const checkedCount = items.filter((item) => item.isChecked).length;
 
@@ -70,6 +76,7 @@ export default function ShoppingScreen() {
   const parsedQuantity = (value: string) => Math.max(1, Math.round(Number(value.replace(/[^0-9]/g, '') || '1')));
 
   const createList = async () => {
+    setFormError(null);
     try {
       const list = await createShoppingList(nameDraft);
       setNewListOpen(false);
@@ -78,16 +85,17 @@ export default function ShoppingScreen() {
       refresh();
       toast.success('List created');
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not create the list');
+      setFormError(error instanceof Error ? error.message : 'Could not create the list');
     }
   };
 
   const addItem = async () => {
     if (!detail) return;
     if (!itemName.trim()) {
-      toast.error('Enter the item name.');
+      setItemError('Enter the item name.');
       return;
     }
+    setItemError(null);
     try {
       await addShoppingListItem(detail.list.id, {
         name: itemName,
@@ -99,7 +107,7 @@ export default function ShoppingScreen() {
       setItemQuantity('1');
       refresh();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not add the item');
+      setItemError(error instanceof Error ? error.message : 'Could not add the item');
     }
   };
 
@@ -110,61 +118,90 @@ export default function ShoppingScreen() {
           title="Shopping lists"
           subtitle={activeLists.length > 0 ? `${activeLists.length} active list${activeLists.length === 1 ? '' : 's'}` : 'Plan, shop, then record once'}
           hint={{ id: 'shopping', message: 'Add items with prices as you plan. When you finish shopping, "Create transaction" writes the whole list as one expense with a split per item.' }}
-          right={<IconButton icon="add" accessibilityLabel="New list" onPress={() => { setNameDraft(''); setNewListOpen(true); }} />}
+          right={
+            <IconButton
+              icon="add"
+              accessibilityLabel="New list"
+              onPress={() => {
+                setNameDraft('');
+                setFormError(null);
+                setNewListOpen(true);
+              }}
+            />
+          }
         />
 
-        {listsQuery.loading && !listsQuery.data ? (
+        {listsQuery.error && !listsQuery.data ? (
+          <ErrorBlock message={listsQuery.error.message} onRetry={listsQuery.refresh} />
+        ) : listsQuery.loading && !listsQuery.data ? (
           <LoadingBlock label="Loading lists…" />
         ) : activeLists.length === 0 && completedLists.length === 0 ? (
           <EmptyState
-            icon="basket-outline"
             title="No shopping lists yet"
             message="Create a list, add items with prices, then turn the whole list into one itemised transaction."
             actionLabel="New list"
-            onAction={() => { setNameDraft(''); setNewListOpen(true); }}
+            onAction={() => {
+              setNameDraft('');
+              setFormError(null);
+              setNewListOpen(true);
+            }}
           />
         ) : (
-          <View style={{ gap: theme.spacing.lg }}>
-            <Row gap="sm" wrap>
-              {activeLists.map((list) => (
-                <Chip key={list.id} label={list.name} selected={selectedId === list.id} onPress={() => setSelectedId(list.id)} />
-              ))}
-              {activeLists.length === 0 ? (
-                <AppText variant="caption" tone="muted">
-                  No active lists — create one with the + button.
-                </AppText>
-              ) : null}
-            </Row>
+          <View style={{ gap: layout.sectionGap }}>
+            {activeLists.length > 0 ? (
+              <View style={{ gap: d.space.related }}>
+                <SectionHeader title="Active lists" />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+                  {activeLists.map((list) => (
+                    <Chip
+                      key={list.id}
+                      label={list.name}
+                      selected={selectedId === list.id}
+                      onPress={() => setSelectedId(list.id)}
+                      accessibilityLabel={`Open ${list.name}`}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : (
+              <AppText variant="meta" tone="muted">
+                No active lists — create one with the add button.
+              </AppText>
+            )}
 
             {detail && detail.list.status === 'active' ? (
-              <View style={{ gap: theme.spacing.lg }}>
+              <View style={{ gap: layout.sectionGap }}>
                 {/* Create record — at the top, one transaction for the whole list */}
-                <Card style={{ borderColor: total > 0 ? theme.colors.accent.base : theme.colors.border }}>
-                  <Row justify="space-between">
-                    <View style={{ flex: 1 }}>
-                      <AppText variant="bodyMedium">{detail.list.name}</AppText>
-                      <AppText variant="caption" tone="muted">
+                <Card style={{ gap: d.space.block }}>
+                  <Row justify="space-between" align="flex-start" gap="md">
+                    <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                      <AppText variant="section" style={{ color: d.color.ink }}>
+                        {detail.list.name}
+                      </AppText>
+                      <AppText variant="meta" tone="muted">
                         {items.length} item{items.length === 1 ? '' : 's'}
-                        {checkedCount > 0 ? ` · ${checkedCount} ticked` : ''} · total {money.format(total)}
+                        {checkedCount > 0 ? ` · ${checkedCount} ticked` : ''}
                       </AppText>
                     </View>
-                    <Row gap="sm">
+                    <Row gap="xs">
                       <IconButton
                         icon="create-outline"
                         accessibilityLabel="Rename list"
-                        size={36}
-                        background={theme.colors.inputBackground}
+                        size={d.size.touchTarget}
+                        background={d.color.mutedSurface}
+                        color={d.color.ink}
                         onPress={() => {
                           setNameDraft(detail.list.name);
+                          setFormError(null);
                           setRenameOpen(true);
                         }}
                       />
                       <IconButton
                         icon="trash-outline"
                         accessibilityLabel="Delete list"
-                        size={36}
-                        background={theme.colors.negativeSoft}
-                        color={theme.colors.negative}
+                        size={d.size.touchTarget}
+                        background={d.color.expenseSoft}
+                        color={d.color.expense}
                         onPress={async () => {
                           const ok = await confirm({
                             title: 'Delete this list?',
@@ -181,112 +218,143 @@ export default function ShoppingScreen() {
                     </Row>
                   </Row>
 
-                  <Button
-                    label={`Create transaction · ${money.format(total)}`}
-                    icon="checkmark-circle-outline"
-                    fullWidth
-                    style={{ marginTop: theme.spacing.md }}
-                    disabled={items.length === 0 || total <= 0}
-                    onPress={() => setConvertOpen(true)}
-                  />
-                  <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-                    One expense with a split for every item — grouping without double counting.
-                  </AppText>
-                </Card>
+                  <View style={{ gap: d.space.micro }}>
+                    <AppText variant="meta" tone="muted">
+                      List total
+                    </AppText>
+                    <MoneyText amount={total} variant="metric" tone="neutral" showSign={false} />
+                  </View>
 
-                {/* Add item */}
-                <Card>
-                  <AppText variant="label" tone="muted">
-                    ADD ITEM
-                  </AppText>
-                  <View style={{ gap: theme.spacing.md, marginTop: theme.spacing.sm }}>
-                    <Field label="Item" value={itemName} onChangeText={setItemName} placeholder="e.g. Milk 1L" />
-                    <Row gap="sm" align="flex-end">
-                      <View style={{ flex: 1 }}>
-                        <Field
-                          label="Price"
-                          value={itemPrice}
-                          onChangeText={setItemPrice}
-                          keyboardType="decimal-pad"
-                          placeholder="0"
-                          prefix={money.currency === 'INR' ? '₹' : money.currency}
-                          money
-                        />
-                      </View>
-                      <View style={{ width: 84 }}>
-                        <Field label="Qty" value={itemQuantity} onChangeText={setItemQuantity} keyboardType="numeric" placeholder="1" />
-                      </View>
-                    </Row>
-                    <Button label="Add item" variant="secondary" icon="add" onPress={addItem} />
+                  <View style={{ gap: d.space.related }}>
+                    <Button
+                      label="Create transaction"
+                      icon="checkmark-circle-outline"
+                      fullWidth
+                      disabled={items.length === 0 || total <= 0}
+                      onPress={() => {
+                        setConvertError(null);
+                        setConvertOpen(true);
+                      }}
+                    />
+                    <AppText variant="meta" tone="muted">
+                      Creates one expense with a split for every item. Nothing is saved until you confirm.
+                    </AppText>
                   </View>
                 </Card>
 
-                {/* Items */}
-                <Card padded={false}>
-                  {items.length === 0 ? (
-                    <View style={{ padding: theme.spacing.lg }}>
-                      <AppText variant="bodySmall" tone="muted">
-                        No items yet — add the first one above.
-                      </AppText>
-                    </View>
-                  ) : (
-                    items.map((item, index) => (
-                      <ItemRow
-                        key={item.id}
-                        item={item}
-                        first={index === 0}
-                        money={money}
-                        onToggle={() => {
-                          void updateShoppingListItem(item.id, { isChecked: !item.isChecked }).then(refresh);
-                        }}
-                        onRemove={() => {
-                          void removeShoppingListItem(item.id).then(refresh);
-                        }}
+                {/* Add item */}
+                <View style={{ gap: d.space.block }}>
+                  <SectionHeader title="Add item" />
+                  <Field
+                    label="Item"
+                    value={itemName}
+                    onChangeText={(value) => {
+                      setItemName(value);
+                      setItemError(null);
+                    }}
+                    placeholder="e.g. Milk 1L"
+                  />
+                  <Row gap="sm" align="flex-end">
+                    <View style={{ flex: 1 }}>
+                      <Field
+                        label="Unit price"
+                        value={itemPrice}
+                        onChangeText={setItemPrice}
+                        keyboardType="decimal-pad"
+                        placeholder="0"
+                        prefix={money.currency === 'INR' ? '₹' : money.currency}
+                        money
                       />
-                    ))
+                    </View>
+                    <View style={{ width: 96 }}>
+                      <Field label="Quantity" value={itemQuantity} onChangeText={setItemQuantity} keyboardType="numeric" placeholder="1" />
+                    </View>
+                  </Row>
+                  {itemError ? (
+                    <AppText variant="meta" style={{ color: d.color.expense }} accessibilityRole="alert" accessibilityLiveRegion="polite">
+                      {itemError}
+                    </AppText>
+                  ) : null}
+                  <Button label="Add item" variant="secondary" icon="add" onPress={addItem} style={{ alignSelf: 'flex-start' }} />
+                </View>
+
+                {/* Items */}
+                <View style={{ gap: d.space.related }}>
+                  <SectionHeader title={`Items (${items.length})`} />
+                  {items.length === 0 ? (
+                    <AppText variant="body" tone="muted">
+                      No items yet — add the first one above.
+                    </AppText>
+                  ) : (
+                    <View>
+                      {items.map((item, index) => (
+                        <React.Fragment key={item.id}>
+                          {index > 0 ? <Divider /> : null}
+                          <ItemRow
+                            item={item}
+                            onToggle={() => {
+                              void updateShoppingListItem(item.id, { isChecked: !item.isChecked }).then(refresh);
+                            }}
+                            onRemove={() => {
+                              void removeShoppingListItem(item.id).then(refresh);
+                            }}
+                          />
+                        </React.Fragment>
+                      ))}
+                      <Divider />
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: d.space.related,
+                          minHeight: d.size.ledgerRowOneLine,
+                          paddingVertical: d.space.item,
+                        }}>
+                        <AppText variant="row" style={{ color: d.color.ink }}>
+                          Total
+                        </AppText>
+                        <MoneyText amount={total} variant="money" tone="neutral" showSign={false} />
+                      </View>
+                    </View>
                   )}
-                </Card>
+                </View>
               </View>
             ) : null}
 
             {completedLists.length > 0 ? (
-              <View style={{ gap: theme.spacing.sm }}>
-                <AppText variant="label" tone="muted">
-                  COMPLETED
-                </AppText>
+              <ListGroup title="Completed">
                 {completedLists.map((list) => (
-                  <Card key={list.id}>
-                    <Row justify="space-between">
-                      <View style={{ flex: 1 }}>
-                        <AppText variant="bodyMedium">{list.name}</AppText>
-                        <AppText variant="caption" tone="muted">
-                          {list.completedAt ? `Recorded ${new Date(list.completedAt).toLocaleDateString()}` : 'Completed'}
-                        </AppText>
-                      </View>
-                      <Row gap="sm">
-                        {list.transactionId ? (
-                          <Button
-                            label="View"
-                            size="sm"
-                            variant="ghost"
-                            onPress={() => router.push(`/transaction/${list.transactionId}` as never)}
-                          />
-                        ) : null}
+                  <View key={list.id} style={{ gap: d.space.related, paddingVertical: d.space.item }}>
+                    <View style={{ gap: d.space.micro }}>
+                      <AppText variant="row" numberOfLines={2} style={{ color: d.color.ink }}>
+                        {list.name}
+                      </AppText>
+                      <AppText variant="meta" tone="muted">
+                        {list.completedAt ? `Recorded ${new Date(list.completedAt).toLocaleDateString()}` : 'Completed'}
+                      </AppText>
+                    </View>
+                    <Row gap="sm" wrap>
+                      {list.transactionId ? (
                         <Button
-                          label="Reopen"
-                          size="sm"
-                          variant="secondary"
-                          onPress={async () => {
-                            await reopenShoppingList(list.id);
-                            setSelectedId(list.id);
-                            refresh();
-                          }}
+                          label="View transaction"
+                          variant="ghost"
+                          onPress={() => router.push(`/transaction/${list.transactionId}` as never)}
                         />
-                      </Row>
+                      ) : null}
+                      <Button
+                        label="Reopen"
+                        variant="secondary"
+                        onPress={async () => {
+                          await reopenShoppingList(list.id);
+                          setSelectedId(list.id);
+                          refresh();
+                        }}
+                      />
                     </Row>
-                  </Card>
+                  </View>
                 ))}
-              </View>
+              </ListGroup>
             ) : null}
 
             <InfoBanner
@@ -304,7 +372,21 @@ export default function ShoppingScreen() {
         submitLabel="Create list"
         submitDisabled={!nameDraft.trim()}
         onSubmit={createList}>
-        <Field label="List name" value={nameDraft} onChangeText={setNameDraft} placeholder="e.g. Weekly groceries" autoFocus />
+        {formError ? (
+          <AppText variant="body" style={{ color: d.color.expense }} accessibilityRole="alert" accessibilityLiveRegion="polite">
+            {formError}
+          </AppText>
+        ) : null}
+        <Field
+          label="List name"
+          value={nameDraft}
+          onChangeText={(value) => {
+            setNameDraft(value);
+            setFormError(null);
+          }}
+          placeholder="e.g. Weekly groceries"
+          autoFocus
+        />
       </FormSheet>
 
       <FormSheet
@@ -315,11 +397,29 @@ export default function ShoppingScreen() {
         submitDisabled={!nameDraft.trim()}
         onSubmit={async () => {
           if (!detail) return;
-          await renameShoppingList(detail.list.id, nameDraft);
-          setRenameOpen(false);
-          refresh();
+          setFormError(null);
+          try {
+            await renameShoppingList(detail.list.id, nameDraft);
+            setRenameOpen(false);
+            refresh();
+          } catch (error) {
+            setFormError(error instanceof Error ? error.message : 'Could not rename the list');
+          }
         }}>
-        <Field label="List name" value={nameDraft} onChangeText={setNameDraft} autoFocus />
+        {formError ? (
+          <AppText variant="body" style={{ color: d.color.expense }} accessibilityRole="alert" accessibilityLiveRegion="polite">
+            {formError}
+          </AppText>
+        ) : null}
+        <Field
+          label="List name"
+          value={nameDraft}
+          onChangeText={(value) => {
+            setNameDraft(value);
+            setFormError(null);
+          }}
+          autoFocus
+        />
       </FormSheet>
 
       {detail ? (
@@ -329,6 +429,7 @@ export default function ShoppingScreen() {
           listName={detail.list.name}
           total={total}
           itemCount={items.length}
+          items={items}
           accounts={(accountsQuery.data ?? []).map((account) => ({
             id: account.id,
             name: account.name,
@@ -340,15 +441,17 @@ export default function ShoppingScreen() {
             ...parent.children.map((child) => ({ id: child.id, label: child.name, section: parent.name })),
           ])}
           busy={busy}
+          error={convertError}
           onCreate={async (accountId, categoryId, merchant) => {
             setBusy(true);
+            setConvertError(null);
             try {
               const result = await convertShoppingListToTransaction(detail.list.id, { accountId, categoryId, merchant });
               setConvertOpen(false);
               refresh();
-              toast.success(`Transaction created · ${money.format(result.total)}`);
+              toast.success(money.hidden ? 'Transaction created' : `Transaction created · ${money.format(result.total)}`);
             } catch (error) {
-              toast.error(error instanceof Error ? error.message : 'Could not create the transaction');
+              setConvertError(error instanceof Error ? error.message : 'Could not create the transaction');
             } finally {
               setBusy(false);
             }
@@ -359,53 +462,72 @@ export default function ShoppingScreen() {
   );
 }
 
-function ItemRow({
-  item,
-  first,
-  money,
-  onToggle,
-  onRemove,
-}: {
-  item: ShoppingListItem;
-  first: boolean;
-  money: ReturnType<typeof useMoney>;
-  onToggle: () => void;
-  onRemove: () => void;
-}) {
+/* --------------------------------- Item row --------------------------------- */
+
+function ItemRow({ item, onToggle, onRemove }: { item: ShoppingListItem; onToggle: () => void; onRemove: () => void }) {
   const theme = useTheme();
+  const d = theme.design;
+  const lineTotal = item.price * item.quantity;
+
   return (
     <View
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        paddingHorizontal: theme.spacing.lg,
-        paddingVertical: theme.spacing.md,
-        borderTopWidth: first ? 0 : StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.border,
+        gap: d.space.related,
+        minHeight: d.size.ledgerRowTwoLine,
+        paddingVertical: d.space.item,
       }}>
-      <Pressable onPress={onToggle} hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: item.isChecked }}>
+      <Pressable
+        onPress={onToggle}
+        accessibilityRole="checkbox"
+        accessibilityLabel={item.name}
+        accessibilityState={{ checked: item.isChecked }}
+        style={({ pressed }) => ({
+          width: d.size.touchTarget,
+          height: d.size.touchTarget,
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderRadius: d.shape.input,
+          backgroundColor: pressed ? d.color.pressed : 'transparent',
+        })}>
         <Ionicons
           name={item.isChecked ? 'checkmark-circle' : 'ellipse-outline'}
-          size={24}
-          color={item.isChecked ? theme.colors.positive : theme.colors.borderStrong}
+          size={d.size.iconToolbar}
+          color={item.isChecked ? d.color.income : d.color.outline}
+          accessible={false}
         />
       </Pressable>
-      <View style={{ flex: 1, gap: 2 }}>
-        <AppText variant="bodySmall" style={item.isChecked ? { textDecorationLine: 'line-through', opacity: 0.6 } : undefined}>
+      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+        <AppText
+          variant="row"
+          numberOfLines={2}
+          style={{
+            color: item.isChecked ? d.color.mutedInk : d.color.ink,
+            textDecorationLine: item.isChecked ? 'line-through' : 'none',
+          }}>
           {item.name}
         </AppText>
-        <AppText variant="caption" tone="muted">
-          {item.quantity > 1 ? `${item.quantity} × ${money.format(item.price)}` : money.format(item.price)}
-        </AppText>
+        <Row gap="xs" align="baseline" wrap>
+          <AppText variant="meta" tone="muted">
+            {item.quantity} ×
+          </AppText>
+          <MoneyText amount={item.price} variant="meta" tone="muted" showSign={false} />
+        </Row>
       </View>
-      <MoneyText amount={item.price * item.quantity} variant="numericCaption" tone={item.isChecked ? 'muted' : 'neutral'} />
-      <Pressable onPress={onRemove} hitSlop={8} accessibilityLabel={`Remove ${item.name}`}>
-        <Ionicons name="close-circle-outline" size={20} color={theme.colors.muted} />
-      </Pressable>
+      <MoneyText amount={lineTotal} variant="money" tone={item.isChecked ? 'muted' : 'neutral'} showSign={false} />
+      <IconButton
+        icon="trash-outline"
+        onPress={onRemove}
+        size={d.size.touchTarget}
+        color={d.color.mutedInk}
+        accessibilityLabel={`Remove ${item.name}`}
+      />
     </View>
   );
 }
+
+/* ------------------------------ Convert sheet ------------------------------- */
 
 function ConvertSheet({
   visible,
@@ -413,9 +535,11 @@ function ConvertSheet({
   listName,
   total,
   itemCount,
+  items,
   accounts,
   categories,
   busy,
+  error,
   onCreate,
 }: {
   visible: boolean;
@@ -423,13 +547,15 @@ function ConvertSheet({
   listName: string;
   total: number;
   itemCount: number;
+  items: ShoppingListItem[];
   accounts: { id: string; name: string; subtitle: string; color: string | null }[];
   categories: { id: string; label: string; section?: string }[];
   busy: boolean;
+  error?: string | null;
   onCreate: (accountId: string, categoryId: string, merchant: string | null) => void;
 }) {
   const theme = useTheme();
-  const money = useMoney();
+  const d = theme.design;
   const [accountId, setAccountId] = useState<string | null>(null);
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [merchant, setMerchant] = useState(listName);
@@ -441,29 +567,95 @@ function ConvertSheet({
   return (
     <>
       <BottomSheet visible={visible} onClose={onClose} title="Create transaction">
-        <View style={{ gap: theme.spacing.lg, paddingBottom: theme.spacing.md }}>
-          <Card style={{ backgroundColor: theme.colors.inputBackground }}>
-            <Row justify="space-between">
-              <AppText variant="bodySmall" tone="secondary">
-                {itemCount} item{itemCount === 1 ? '' : 's'} · one expense, split per item
-              </AppText>
-              <MoneyText amount={total} variant="numericBody" tone="negative" />
-            </Row>
-          </Card>
+        <View style={{ gap: d.space.section, paddingBottom: d.space.related }}>
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              One expense, itemised
+            </AppText>
+            <AppText variant="body" tone="secondary">
+              Creates a single expense dated today. Each line becomes a split, so the purchase is counted once.
+            </AppText>
+            <View>
+              {items.map((item, index) => (
+                <React.Fragment key={item.id}>
+                  {index > 0 ? <Divider /> : null}
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: d.space.item,
+                      paddingVertical: d.space.related,
+                    }}>
+                    <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                      <AppText variant="row" numberOfLines={2} style={{ color: d.color.ink }}>
+                        {item.name}
+                      </AppText>
+                      <Row gap="xs" align="baseline" wrap>
+                        <AppText variant="meta" tone="muted">
+                          {item.quantity} ×
+                        </AppText>
+                        <MoneyText amount={item.price} variant="meta" tone="muted" showSign={false} />
+                      </Row>
+                    </View>
+                    <MoneyText amount={item.price * item.quantity} variant="money" tone="neutral" showSign={false} />
+                  </View>
+                </React.Fragment>
+              ))}
+              <Divider />
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: d.space.related,
+                  paddingVertical: d.space.item,
+                }}>
+                <AppText variant="row" style={{ color: d.color.ink }}>
+                  Total · {itemCount} item{itemCount === 1 ? '' : 's'}
+                </AppText>
+                <MoneyText amount={total} variant="money" tone="negative" showSign={false} />
+              </View>
+            </View>
+          </View>
 
-          <ListRow title="Paid from" value={account?.name ?? 'Choose account'} onPress={() => setPicker('account')} chevron />
-          <ListRow title="Category" value={category?.label ?? 'Choose category'} onPress={() => setPicker('category')} chevron />
+          <View>
+            <ListRow
+              title="Paid from"
+              subtitle={account?.name ?? 'Choose account'}
+              onPress={() => setPicker('account')}
+              chevron
+            />
+            <Divider />
+            <ListRow
+              title="Category"
+              subtitle={category?.label ?? 'Choose category'}
+              onPress={() => setPicker('category')}
+              chevron
+            />
+          </View>
+
           <Field label="Merchant (optional)" value={merchant} onChangeText={setMerchant} placeholder={listName} />
 
-          <Button
-            label={`Create · ${money.format(total)}`}
-            loading={busy}
-            disabled={!accountId || !categoryId}
-            onPress={() => onCreate(accountId!, categoryId!, merchant.trim() || null)}
-          />
-          <AppText variant="caption" tone="muted">
-            It lands in your ledger as a single expense dated today; each split keeps the item name.
-          </AppText>
+          {error ? (
+            <AppText variant="body" style={{ color: d.color.expense }} accessibilityRole="alert" accessibilityLiveRegion="polite">
+              {error}
+            </AppText>
+          ) : null}
+
+          <View style={{ gap: d.space.related }}>
+            <Button
+              label="Create expense"
+              loading={busy}
+              disabled={!accountId || !categoryId}
+              onPress={() => onCreate(accountId!, categoryId!, merchant.trim() || null)}
+              fullWidth
+            />
+            <AppText variant="meta" tone="muted">
+              {!accountId || !categoryId
+                ? 'Choose an account and category to create the expense.'
+                : `Adds one expense to your ledger dated today, split into ${itemCount} item${itemCount === 1 ? '' : 's'}.`}
+            </AppText>
+          </View>
         </View>
       </BottomSheet>
 
@@ -478,6 +670,7 @@ function ConvertSheet({
           icon: 'wallet-outline' as IconName,
           color: entry.color ?? undefined,
         }))}
+        selectedId={accountId}
         onSelect={(item) => {
           setAccountId(item.id);
           setPicker('none');
@@ -489,6 +682,7 @@ function ConvertSheet({
         onClose={() => setPicker('none')}
         title="Category"
         items={categories.map((entry) => ({ id: entry.id, label: entry.label, section: entry.section, icon: 'pricetag-outline' as IconName }))}
+        selectedId={categoryId}
         onSelect={(item) => {
           setCategoryId(item.id);
           setPicker('none');
