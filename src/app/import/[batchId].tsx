@@ -5,7 +5,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 
 import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Divider, ScrollScreen, ScreenHeader, type IconName } from '@/components/ui/layout';
+import { Card, Divider, KeyValueRow, ScrollScreen, ScreenHeader, type IconName } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, Chip, IconButton } from '@/components/ui/controls';
 import { StatusLabel } from '@/components/ui/primitives';
@@ -13,15 +13,18 @@ import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/u
 import { BottomSheet, DatePickerSheet, Field, PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
+import { useMoney } from '@/hooks/useMoney';
 import { toast } from '@/stores/ui.store';
 import { buildCategoryTree, listCategories } from '@/services/categories.service';
 import {
   abandonImportBatch,
   confirmImportDrafts,
   getImportBatchBundle,
+  getImportReconciliation,
   rememberMerchantForCategory,
   skipImportDrafts,
   updateImportDraft,
+  type ImportReconciliation,
 } from '@/services/import/staging.service';
 import type { ImportDraft } from '@/db/schema';
 import { formatDayMonth } from '@/utils/date';
@@ -59,6 +62,12 @@ export default function ImportReviewScreen() {
     () => drafts.filter((draft) => draft.status === 'pending' && (overrides[draft.id] ?? !draft.duplicateOf)),
     [drafts, overrides],
   );
+  const includedKey = included.map((draft) => draft.id).join(',');
+  const reconciliationQuery = useQuery(
+    () => getImportReconciliation(batchId, { plannedDraftIds: included.map((draft) => draft.id) }),
+    [batchId, includedKey],
+  );
+  const reconciliation = reconciliationQuery.data ?? null;
   const pendingCount = drafts.filter((draft) => draft.status === 'pending').length;
   const resolvedCount = drafts.filter((draft) => draft.status !== 'pending').length;
   const duplicatesSkipped = drafts.filter((draft) => draft.status === 'pending' && draft.duplicateOf && !isIncluded(draft)).length;
@@ -220,12 +229,15 @@ export default function ImportReviewScreen() {
       <ScreenHeader title="Review transactions" subtitle={subtitle} />
 
       {drafts.length === 0 ? (
-        <EmptyState
-          title="Import complete"
-          message={`${bundle.batch.confirmedRows} saved · ${bundle.batch.skippedRows} skipped · ${bundle.batch.invalidRows} invalid skipped. The staged statement data has been deleted.`}
-          actionLabel="Back"
-          onAction={leave}
-        />
+        <View style={{ gap: layout.sectionGap }}>
+          <EmptyState
+            title="Import complete"
+            message={`${bundle.batch.confirmedRows} saved · ${bundle.batch.skippedRows} skipped · ${bundle.batch.invalidRows} invalid skipped. The staged statement data has been deleted.`}
+            actionLabel="Back"
+            onAction={leave}
+          />
+          {reconciliation?.statement ? <ReconciliationCard reconciliation={reconciliation} /> : null}
+        </View>
       ) : (
         <View style={{ gap: layout.sectionGap }}>
           {/* Summary counts */}
@@ -256,6 +268,8 @@ export default function ImportReviewScreen() {
                 : `Rows from ${sourceLabel} are staged on this device. No records saved yet — only the rows you confirm are written to your ledger; possible duplicates are left unchecked by default.`
             }
           />
+
+          {reconciliation?.statement ? <ReconciliationCard reconciliation={reconciliation} /> : null}
 
           {/* Staged rows */}
           <View>
@@ -397,6 +411,173 @@ export default function ImportReviewScreen() {
         }}
       />
     </ScrollScreen>
+  );
+}
+
+/* --------------------------- Reconciliation card --------------------------- */
+
+/**
+ * Statement vs ledger card (DESIGN.md §08). Uses the pure comparator's result:
+ * closing balance and net movement are compared with the ledger after counting
+ * the staged rows the user is about to confirm. Amounts for the statement side
+ * use the statement's own currency and go through `money.format`, so Privacy
+ * Mode masks them like everything else.
+ */
+function ReconciliationCard({ reconciliation }: { reconciliation: ImportReconciliation }) {
+  const theme = useTheme();
+  const d = theme.design;
+  const money = useMoney();
+  const { result, statement, plannedCount } = reconciliation;
+  if (!statement) return null;
+
+  const tone: 'positive' | 'warning' | 'neutral' =
+    result.status === 'matched' ? 'positive' : result.status === 'difference' ? 'warning' : 'neutral';
+  const statusLabel =
+    result.status === 'matched' ? 'Matched' : result.status === 'difference' ? 'Difference' : 'Can’t reconcile';
+  const statementCurrency = statement.currency ?? money.currency;
+  const formatStatement = (minor: number) => money.format(minor, { currency: statementCurrency });
+  const periodLabel =
+    statement.periodStart && statement.periodEnd
+      ? `${formatDayMonth(new Date(statement.periodStart))} – ${formatDayMonth(new Date(statement.periodEnd))}`
+      : statement.periodEnd
+        ? `Until ${formatDayMonth(new Date(statement.periodEnd))}`
+        : null;
+  const closingAsOf = statement.closingAsOf ? formatDayMonth(new Date(statement.closingAsOf)) : null;
+  const plannedNote =
+    plannedCount > 0
+      ? `Includes ${plannedCount} staged row${plannedCount === 1 ? '' : 's'}`
+      : 'Current ledger balance';
+
+  return (
+    <Card>
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: d.space.related,
+          marginBottom: d.space.related,
+        }}>
+        <AppText variant="section" style={{ color: d.color.ink, flex: 1 }}>
+          Statement reconciliation
+        </AppText>
+        <StatusLabel label={statusLabel} tone={tone} />
+      </View>
+
+      <AppText variant="row" style={{ color: d.color.ink }}>
+        {result.status === 'matched'
+          ? `Matches your ledger${closingAsOf ? ` as of ${closingAsOf}` : ''}.`
+          : result.status === 'difference'
+            ? result.headline
+            : (result.reason ?? 'No statement balance to compare.')}
+      </AppText>
+      {periodLabel ? (
+        <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.tight }}>
+          Statement period {periodLabel}
+          {statement.currency ? ` · ${statement.currency}` : ''}
+        </AppText>
+      ) : null}
+
+      {result.status !== 'unavailable' ? (
+        <View style={{ marginTop: d.space.item }}>
+          {result.statementClosing !== null ? (
+            <>
+              <KeyValueRow
+                label="Statement closing"
+                value={
+                  <AppText variant="money" style={{ color: d.color.ink }}>
+                    {formatStatement(result.statementClosing)}
+                  </AppText>
+                }
+              />
+              <Divider />
+            </>
+          ) : null}
+          {result.statementClosing !== null ? (
+            <>
+              <KeyValueRow
+                label="Wallnut closing"
+                value={
+                  <View style={{ alignItems: 'flex-end', gap: d.space.micro }}>
+                    <MoneyText amount={result.expectedClosing} variant="money" tone="neutral" showSign={false} />
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      {plannedNote}
+                    </AppText>
+                  </View>
+                }
+              />
+              <Divider />
+            </>
+          ) : null}
+          {result.closingDiff !== null ? (
+            <>
+              <KeyValueRow
+                label="Difference"
+                value={
+                  <View style={{ alignItems: 'flex-end', gap: d.space.micro }}>
+                    <AppText
+                      variant="money"
+                      style={{ color: result.closingDiff === 0 ? d.color.income : d.color.warning }}>
+                      {result.closingDiff === 0
+                        ? money.format(0, { sign: 'never' })
+                        : money.format(result.closingDiff, { sign: 'always' })}
+                    </AppText>
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      {result.closingDiff === 0
+                        ? 'Exact match'
+                        : result.closingDiff > 0
+                          ? 'Statement is above the ledger'
+                          : 'Statement is below the ledger'}
+                    </AppText>
+                  </View>
+                }
+              />
+              <Divider />
+            </>
+          ) : null}
+          {result.statementMovement !== null && result.expectedMovement !== null ? (
+            <>
+              <KeyValueRow
+                label="Statement net movement"
+                value={
+                  <AppText variant="money" style={{ color: d.color.ink }}>
+                    {formatStatement(result.statementMovement)}
+                  </AppText>
+                }
+              />
+              <Divider />
+              <KeyValueRow
+                label="Wallnut movement"
+                value={<MoneyText amount={result.expectedMovement} variant="money" tone="neutral" showSign />}
+              />
+              {result.movementDiff !== null && result.movementDiff !== 0 ? (
+                <>
+                  <Divider />
+                  <KeyValueRow
+                    label="Movement difference"
+                    value={
+                      <AppText variant="money" style={{ color: d.color.warning }}>
+                        {money.format(result.movementDiff, { sign: 'always' })}
+                      </AppText>
+                    }
+                  />
+                </>
+              ) : null}
+              <Divider />
+            </>
+          ) : null}
+          <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.related }}>
+            {result.status === 'matched'
+              ? plannedCount > 0
+                ? 'Confirm these rows and the ledger will match the statement closing balance.'
+                : 'The ledger and the statement closing balance agree.'
+              : plannedCount > 0
+                ? 'Staged rows are counted as if confirmed. A difference usually means rows are missing from one side, or a possible duplicate was left out.'
+                : 'A difference usually means rows are missing from one side, or a row was skipped.'}
+          </AppText>
+        </View>
+      ) : null}
+    </Card>
   );
 }
 

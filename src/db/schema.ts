@@ -197,6 +197,8 @@ export const importBatches = sqliteTable(
     skippedRows: integer('skipped_rows', { mode: 'number' }).notNull().default(0),
     duplicateRows: integer('duplicate_rows', { mode: 'number' }).notNull().default(0),
     invalidRows: integer('invalid_rows', { mode: 'number' }).notNull().default(0),
+    /** Statement facts (period, closing balance, currency…) for reconciliation. */
+    statementMeta: text('statement_meta'),
     createdAt: integer('created_at', { mode: 'number' }).notNull(),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
     committedAt: integer('committed_at', { mode: 'number' }),

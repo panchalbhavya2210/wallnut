@@ -16,6 +16,8 @@ import { notifyDbChanged } from '@/stores/db.store';
 import { createId } from '@/utils/id';
 import { transactionFingerprint } from '@/utils/hash';
 import { captureSourceFor, stagedDraftToDraftTransaction, toTransactionRows, type DraftTransaction, type ImportPreview, type ImportSourceId } from './pipeline';
+import { reconcileImport, type ReconciliationResult } from '@/utils/reconcile';
+import type { StatementMeta } from '@/utils/ofx';
 
 /**
  * Statement import staging — the review layer between a file and the ledger.
@@ -37,6 +39,8 @@ export interface StageImportOptions {
   fileName?: string | null;
   accountId: string;
   defaultCategoryId?: string | null;
+  /** Statement facts (OFX/QFX balances, period, currency) kept for reconciliation. */
+  statement?: StatementMeta | null;
 }
 
 export interface StageImportResult {
@@ -125,6 +129,7 @@ export async function stageImportPreview(preview: ImportPreview, options: StageI
     skippedRows: 0,
     duplicateRows: preview.counts.duplicate,
     invalidRows: preview.counts.invalid,
+    statementMeta: options.statement ? JSON.stringify(options.statement) : null,
     createdAt: now,
     updatedAt: now,
     committedAt: null,
@@ -224,6 +229,222 @@ export type ImportDraftType = ImportDraft['type'];
 
 /** Pure: reconstructs the pipeline draft shape from a staged row. */
 export const draftToDraftTransaction = stagedDraftToDraftTransaction;
+
+/* ----------------------------- Reconciliation ----------------------------- */
+
+/** Parses the persisted statement metadata, tolerating old/absent batches. */
+export function parseStatementMeta(raw: string | null | undefined): StatementMeta | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (!value || typeof value !== 'object') return null;
+    const record = value as Record<string, unknown>;
+    const str = (key: string) =>
+      typeof record[key] === 'string' && (record[key] as string).length > 0 ? (record[key] as string) : null;
+    const num = (key: string) => {
+      const candidate = record[key];
+      return typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : null;
+    };
+    const format = str('format');
+    return {
+      format: (format === 'qfx' || format === 'csv' || format === 'json' || format === 'pdf' ? format : 'ofx') as StatementMeta['format'],
+      fileName: str('fileName'),
+      institution: str('institution'),
+      bankId: str('bankId'),
+      accountNumber: str('accountNumber'),
+      accountType: str('accountType'),
+      currency: str('currency'),
+      periodStart: str('periodStart'),
+      periodEnd: str('periodEnd'),
+      closingBalance: num('closingBalance'),
+      closingAsOf: str('closingAsOf'),
+      availableBalance: num('availableBalance'),
+      netMovement: num('netMovement'),
+      transactionCount: num('transactionCount'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Signed ledger effect of a staged draft, mirroring `toTransactionRows`. */
+function draftSignedAmount(draft: { type: ImportDraft['type']; amount: number | null }): number {
+  const amount = draft.amount ?? 0;
+  if (draft.type === 'income' || draft.type === 'refund') return Math.abs(amount);
+  if (draft.type === 'adjustment') return amount;
+  return -Math.abs(amount);
+}
+
+export interface ImportReconciliation {
+  batchId: string;
+  source: ImportBatch['source'];
+  accountId: string;
+  accountName: string;
+  statement: StatementMeta | null;
+  result: ReconciliationResult;
+  /** Pending drafts counted in the projection. */
+  plannedCount: number;
+  pendingCount: number;
+  duplicateCount: number;
+}
+
+export interface ImportReconciliationOptions {
+  /**
+   * Pending draft ids the user currently has checked — the projection counts
+   * only these. Defaults to pending rows that are not possible duplicates.
+   */
+  plannedDraftIds?: string[];
+}
+
+interface LedgerSide {
+  closingBalance: number;
+  closingAsOf: string | null;
+  movementInPeriod: number | null;
+  ledgerCountInPeriod: number | null;
+}
+
+/**
+ * Compares an OFX/QFX statement's closing balance and net movement with the
+ * account's ledger, counting the staged drafts the user is about to confirm as
+ * if they were already saved. Pure math lives in `utils/reconcile.ts`; this
+ * function only reads the local ledger/drafts. Returns null for unknown batches.
+ */
+export async function getImportReconciliation(
+  batchId: string,
+  options: ImportReconciliationOptions = {},
+): Promise<ImportReconciliation | null> {
+  const bundle = await getImportBatchBundle(batchId);
+  if (!bundle) return null;
+  const { batch, drafts } = bundle;
+  const sqlite = getSqlite();
+  const account = await sqlite.getFirstAsync<{
+    name: string;
+    currency: string;
+    initial_balance: number;
+    current_balance: number;
+  }>('SELECT name, currency, initial_balance, current_balance FROM accounts WHERE id = ?', batch.accountId);
+  if (!account) return null;
+
+  const statement = parseStatementMeta(batch.statementMeta);
+  const asOf = statement?.closingAsOf ?? null;
+
+  const sumForAccount = async (where: string, params: (string | number)[]) => {
+    const own = await sqlite.getFirstAsync<{ total: number; count: number }>(
+      `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count FROM transactions WHERE account_id = ? AND ${where}`,
+      batch.accountId,
+      ...params,
+    );
+    const incoming = await sqlite.getFirstAsync<{ total: number; count: number }>(
+      `SELECT COALESCE(SUM(-amount), 0) AS total, COUNT(*) AS count FROM transactions WHERE is_transfer = 1 AND transfer_account_id = ? AND ${where}`,
+      batch.accountId,
+      ...params,
+    );
+    return {
+      total: Number(own?.total ?? 0) + Number(incoming?.total ?? 0),
+      count: Number(own?.count ?? 0) + Number(incoming?.count ?? 0),
+    };
+  };
+
+  let closingBalance = account.current_balance;
+  if (asOf) {
+    const upToDate = await sumForAccount('date <= ?', [asOf]);
+    closingBalance = Math.round(account.initial_balance + upToDate.total);
+  }
+
+  const hasPeriod = Boolean(statement?.periodStart && statement?.periodEnd);
+  let movementInPeriod: number | null = null;
+  let ledgerCountInPeriod: number | null = null;
+  if (statement?.periodStart && statement?.periodEnd) {
+    const within = await sumForAccount('date >= ? AND date <= ?', [statement.periodStart, statement.periodEnd]);
+    movementInPeriod = within.total;
+    ledgerCountInPeriod = within.count;
+  }
+
+  const pendingDrafts = drafts.filter((draft) => draft.status === 'pending');
+  const duplicateCount = pendingDrafts.filter((draft) => Boolean(draft.duplicateOf)).length;
+  const plannedSet = options.plannedDraftIds ? new Set(options.plannedDraftIds) : null;
+  const plannedDrafts = pendingDrafts
+    .filter((draft) => (plannedSet ? plannedSet.has(draft.id) : !draft.duplicateOf))
+    .filter(
+      (draft) =>
+        (draft.accountId ?? batch.accountId) === batch.accountId &&
+        Boolean(draft.date) &&
+        draft.amount !== null,
+    );
+
+  let plannedNetMovement = 0;
+  let plannedMovement = 0;
+  for (const draft of plannedDrafts) {
+    const signed = draftSignedAmount(draft);
+    if (!asOf || (draft.date !== null && draft.date <= asOf)) plannedNetMovement += signed;
+    if (hasPeriod && draft.date && draft.date >= statement!.periodStart! && draft.date <= statement!.periodEnd!) {
+      plannedMovement += signed;
+    }
+  }
+
+  const ledger: LedgerSide = {
+    closingBalance,
+    closingAsOf: asOf,
+    movementInPeriod,
+    ledgerCountInPeriod,
+  };
+  const result = reconcileImport({
+    statement: statement
+      ? {
+          currency: statement.currency,
+          periodStart: statement.periodStart,
+          periodEnd: statement.periodEnd,
+          closingBalance: statement.closingBalance,
+          closingAsOf: statement.closingAsOf,
+          netMovement: statement.netMovement,
+          transactionCount: statement.transactionCount,
+        }
+      : null,
+    ledger: {
+      accountId: batch.accountId,
+      accountName: account.name,
+      currency: account.currency,
+      closingBalance: ledger.closingBalance,
+      closingAsOf: asOf,
+      movementInPeriod: ledger.movementInPeriod,
+      ledgerCountInPeriod: ledger.ledgerCountInPeriod,
+    },
+    planned: {
+      netMovement: plannedNetMovement,
+      movementInPeriod: hasPeriod ? plannedMovement : plannedNetMovement,
+      count: plannedDrafts.length,
+    },
+  });
+
+  return {
+    batchId: batch.id,
+    source: batch.source,
+    accountId: batch.accountId,
+    accountName: account.name,
+    statement,
+    result,
+    plannedCount: plannedDrafts.length,
+    pendingCount: pendingDrafts.length,
+    duplicateCount,
+  };
+}
+
+export interface StagedStatementReconciliation {
+  batch: ImportBatchSummary;
+  reconciliation: ImportReconciliation;
+}
+
+/** Staged batches that carry statement balances, for the Review screen. */
+export async function listStagedStatementReconciliations(): Promise<StagedStatementReconciliation[]> {
+  const staged = await listStagedImportBatches();
+  const results: StagedStatementReconciliation[] = [];
+  for (const batch of staged) {
+    if (!batch.statementMeta) continue;
+    const reconciliation = await getImportReconciliation(batch.id);
+    if (reconciliation) results.push({ batch, reconciliation });
+  }
+  return results;
+}
 
 /** Recomputes a batch's counters; deletes drafted copies once nothing is pending. */
 async function refreshBatch(batchId: string): Promise<void> {

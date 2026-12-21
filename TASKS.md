@@ -943,6 +943,22 @@ the period labels, with a per-budget override chip in the budget editor.
     calendar no longer paints red blocks. `scripts/verify-m3.mjs` (14 checks) covers the frame, drawer push/back,
     global nav, segmented geometry, date picker and ledger calendar. Full status board in §11.
 
+- **Pass 30 — Transaction Inbox OFX/QFX + reconciliation + Android lock fix (2026-12-21)**:
+  - OFX/QFX statements import through the existing staged pipeline: pure parser (`src/utils/ofx.ts`),
+    OFX mapping, "Statement details" → preview → staged review; migration `0011` adds
+    `import_batches.statement_meta`; `getImportReconciliation` compares statement closing balance +
+    net movement against ledger movement including staged drafts (honest "Can't reconcile" when
+    balance/currency is unavailable). New `scripts/verify-ofx.mjs` (32 checks) and
+    `tests/ofx-reconcile.test.ts` (14 tests).
+  - Android crash fix: `ProgressBar`/`M3Switch` in `src/components/ui/controls.tsx` passed React
+    Native's `Easing` into Reanimated `withTiming`; in release the non-worklet easing broke the UI
+    runtime as soon as widgets mounted underneath the lock screen. `Easing` now comes from
+    `react-native-reanimated`. PIN verification in `LockScreen` / `PinSetupSheet` also guards hashing
+    errors instead of leaving an unhandled rejection.
+  - Verified: `tsc --noEmit` clean; `npm test` 212/212 (14 files); web regressions m3 14/14,
+    modals 33/33, notifications 10/10, lock 8/8, phase9 21/21, ofx 32/32; Android x86_64 debug
+    emulator verified PIN setup/hash/unlock, biometrics enable prompt, auto lock prompt, cold start.
+
 ### Verification commands
 `npm run typecheck` · `npm test` · `npx expo export --platform web` · `node scripts/serve-web.mjs 8081` · `node scripts/verify-m3.mjs http://localhost:8081` · `node scripts/verify-modals.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081 home 390 844 "Assets"` · `node scripts/verify-statement.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081/quick-entry quick-entry 390 844 "Quick Entry"` · `node scripts/verify-web.mjs http://localhost:8081/settings/widgets settings-widgets 390 844 "Widgets enabled"` · `node scripts/capture-screens.mjs http://localhost:8081 390 844` · `node scripts/verify-lock.mjs http://localhost:8081` · `node scripts/verify-shopping.mjs http://localhost:8081` · `node scripts/verify-shared.mjs http://localhost:8081` · `node scripts/verify-trip.mjs http://localhost:8081` · `node scripts/verify-inbox.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081/transactions transactions 390 844 "Transactions"` · `node scripts/verify-web.mjs http://localhost:8081/analytics insights 390 844 "Total spending"` · `node scripts/verify-web.mjs http://localhost:8081/category-trends trends 390 844 "MONTH ON MONTH"` · `node scripts/verify-web.mjs http://localhost:8081/settings/dashboard widgets 390 844 "Widgets"`
 

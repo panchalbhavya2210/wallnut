@@ -29,7 +29,7 @@ export const IMPORT_SOURCES: ImportSource[] = [
   { id: 'json', label: 'JSON backup', available: true },
   { id: 'sms', label: 'Bank SMS', available: false },
   { id: 'xlsx', label: 'Excel file', available: false },
-  { id: 'ofx', label: 'OFX / QFX statement', available: false },
+  { id: 'ofx', label: 'OFX / QFX statement', available: true },
   { id: 'pdf', label: 'PDF statement', available: false },
   { id: 'api', label: 'Bank connection', available: false },
 ];

@@ -9,6 +9,14 @@ import { parseCsv } from '@/utils/csv';
 import { notifyDbChanged } from '@/stores/db.store';
 import { toISODate } from '@/utils/date';
 import {
+  OFX_MAPPING,
+  ofxRawRecords,
+  parseOfx,
+  statementMetaFromOfx,
+  type OfxStatement,
+  type StatementMeta,
+} from '@/utils/ofx';
+import {
   applyImportRules,
   buildFingerprints,
   captureSourceFor,
@@ -66,6 +74,32 @@ export interface ImportContext {
 }
 
 export { captureSourceFor } from './pipeline';
+export { OFX_MAPPING, ofxRawRecords, parseOfx, statementMetaFromOfx };
+export type { OfxStatement, StatementMeta };
+
+/**
+ * OFX / QFX → shared preview pipeline. Structured files need no column
+ * mapping, so callers can go straight to the preview step; the statement facts
+ * are returned for staging so reconciliation can run on the review screen.
+ */
+export async function previewOfx(
+  text: string,
+  context: { accountId: string; defaultCategoryId?: string | null; fileName?: string | null },
+): Promise<{ preview: ImportPreview; statement: OfxStatement; meta: StatementMeta }> {
+  const parsed = parseOfx(text, context.fileName);
+  if (!parsed.ok) throw new Error(parsed.error);
+  const preview = await previewRecords(ofxRawRecords(parsed.statement), {
+    mapping: OFX_MAPPING as ImportMapping,
+    accountId: context.accountId,
+    defaultCategoryId: context.defaultCategoryId,
+    source: 'ofx',
+  });
+  return {
+    preview,
+    statement: parsed.statement,
+    meta: statementMetaFromOfx(parsed.statement, context.fileName),
+  };
+}
 
 /** Loads the local rule context once per import (rules + aliases + review pref). */
 async function loadRuleContext(accountId: string): Promise<ImportRuleContext> {

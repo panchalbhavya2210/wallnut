@@ -4,9 +4,9 @@ import { router } from 'expo-router';
 
 import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Divider, ScrollScreen, ScreenHeader, type IconName } from '@/components/ui/layout';
-import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, Chip } from '@/components/ui/controls';
+import { Divider, ListGroup, ListRow, ScrollScreen, ScreenHeader, type IconName } from '@/components/ui/layout';
+import { AppText, MoneyText } from '@/components/ui/text';
 import { StatusLabel, type StatusTone } from '@/components/ui/primitives';
 import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
 import { PickerSheet } from '@/components/ui/sheets';
@@ -26,6 +26,7 @@ import {
 } from '@/services/review.service';
 import { bulkUpdateCategory, deleteTransaction } from '@/services/transactions.service';
 import { buildCategoryTree, listCategories } from '@/services/categories.service';
+import { listStagedStatementReconciliations } from '@/services/import/staging.service';
 import { formatDayMonth } from '@/utils/date';
 
 /**
@@ -69,16 +70,18 @@ export default function ReviewScreen() {
   const [categoryPickerFor, setCategoryPickerFor] = useState<string | null>(null);
 
   const query = useQuery(async () => {
-    const [items, duplicates, categories] = await Promise.all([
+    const [items, duplicates, categories, statements] = await Promise.all([
       getReviewQueue(120),
       findDuplicateGroups(),
       listCategories(),
+      listStagedStatementReconciliations(),
     ]);
-    return { items, duplicates, categories };
+    return { items, duplicates, categories, statements };
   }, []);
 
   const items = query.data?.items ?? [];
   const duplicates = query.data?.duplicates ?? [];
+  const statements = query.data?.statements ?? [];
   const filtered = items.filter((item) => (filter === 'all' ? true : item.reasons.includes(filter)));
 
   const counts = {
@@ -140,7 +143,9 @@ export default function ReviewScreen() {
         title="Review"
         subtitle={
           items.length === 0
-            ? 'Everything is reviewed'
+            ? statements.length > 0
+              ? `${statements.length} staged statement${statements.length === 1 ? '' : 's'} to reconcile`
+              : 'Everything is reviewed'
             : `${items.length} ${items.length === 1 ? 'transaction needs' : 'transactions need'} attention`
         }
         hint={{
@@ -172,40 +177,82 @@ export default function ReviewScreen() {
         <LoadingBlock label="Checking your ledger…" />
       ) : query.error ? (
         <ErrorBlock message={query.error.message} onRetry={query.refresh} />
-      ) : items.length === 0 ? (
-        <EmptyState
-          title="Nothing to review"
-          message="Wallnut flags uncategorised rows, unreviewed imports, likely duplicates and unusually large expenses. You're all clear."
-        />
       ) : (
         <View style={{ gap: layout.sectionGap }}>
-          {duplicates.length > 0 ? (
-            <InfoBanner
-              tone="warning"
-              message={`${duplicates.length} possible duplicate group${duplicates.length === 1 ? '' : 's'} matched more than once. Wallnut never auto-deletes: duplicates are always yours to confirm.`}
-            />
+          {statements.length > 0 ? (
+            <ListGroup title="Staged statements to reconcile">
+              {statements.map(({ batch, reconciliation }) => {
+                const result = reconciliation.result;
+                const tone: StatusTone =
+                  result.status === 'matched' ? 'positive' : result.status === 'difference' ? 'warning' : 'neutral';
+                const statusLabel =
+                  result.status === 'matched' ? 'Matched' : result.status === 'difference' ? 'Difference' : 'No balance';
+                const subtitle =
+                  result.status === 'matched'
+                    ? `Matches ${reconciliation.accountName} after staged rows`
+                    : result.status === 'difference'
+                      ? `Closes ${result.headline.includes('above') ? 'above' : 'below'} the ledger after staged rows`
+                      : (result.reason ?? 'No statement balance to compare.');
+                return (
+                  <ListRow
+                    key={batch.id}
+                    title={batch.fileName ?? `${batch.source.toUpperCase()} statement`}
+                    subtitle={`${batch.pending} staged row${batch.pending === 1 ? '' : 's'} · ${subtitle}`}
+                    icon="document-text-outline"
+                    iconColor={
+                      result.status === 'matched'
+                        ? d.color.income
+                        : result.status === 'difference'
+                          ? d.color.warning
+                          : d.color.mutedInk
+                    }
+                    value={<StatusLabel label={statusLabel} tone={tone} />}
+                    onPress={() => router.push(`/import/${batch.id}` as never)}
+                    chevron
+                  />
+                );
+              })}
+            </ListGroup>
           ) : null}
 
-          {/* Filter + summary */}
-          <View style={{ gap: d.space.related }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
-              <Chip label={`All ${counts.all}`} selected={filter === 'all'} onPress={() => setFilter('all')} />
-              <Chip
-                label={`Needs category ${counts.uncategorised}`}
-                selected={filter === 'uncategorised'}
-                onPress={() => setFilter('uncategorised')}
-              />
-              <Chip
-                label={`Duplicates ${counts.duplicate}`}
-                selected={filter === 'duplicate'}
-                onPress={() => setFilter('duplicate')}
-              />
-              <Chip label={`Unusual ${counts.large}`} selected={filter === 'large'} onPress={() => setFilter('large')} />
-            </View>
-            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
-              Showing {filtered.length} of {items.length} flagged {items.length === 1 ? 'transaction' : 'transactions'}
-            </AppText>
-          </View>
+          {items.length === 0 ? (
+            <EmptyState
+              title="Nothing to review"
+              message={
+                statements.length > 0
+                  ? 'No ledger rows are flagged — finish the staged statement above to reconcile it.'
+                  : "Wallnut flags uncategorised rows, unreviewed imports, likely duplicates and unusually large expenses. You're all clear."
+              }
+            />
+          ) : (
+            <View style={{ gap: layout.sectionGap }}>
+              {duplicates.length > 0 ? (
+                <InfoBanner
+                  tone="warning"
+                  message={`${duplicates.length} possible duplicate group${duplicates.length === 1 ? '' : 's'} matched more than once. Wallnut never auto-deletes: duplicates are always yours to confirm.`}
+                />
+              ) : null}
+
+              {/* Filter + summary */}
+              <View style={{ gap: d.space.related }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+                  <Chip label={`All ${counts.all}`} selected={filter === 'all'} onPress={() => setFilter('all')} />
+                  <Chip
+                    label={`Needs category ${counts.uncategorised}`}
+                    selected={filter === 'uncategorised'}
+                    onPress={() => setFilter('uncategorised')}
+                  />
+                  <Chip
+                    label={`Duplicates ${counts.duplicate}`}
+                    selected={filter === 'duplicate'}
+                    onPress={() => setFilter('duplicate')}
+                  />
+                  <Chip label={`Unusual ${counts.large}`} selected={filter === 'large'} onPress={() => setFilter('large')} />
+                </View>
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  Showing {filtered.length} of {items.length} flagged {items.length === 1 ? 'transaction' : 'transactions'}
+                </AppText>
+              </View>
 
           {visibleGroups.map((group) => {
             const duplicateEntries =
@@ -298,6 +345,8 @@ export default function ReviewScreen() {
               </View>
             );
           })}
+            </View>
+          )}
         </View>
       )}
 
