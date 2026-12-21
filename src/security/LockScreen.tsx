@@ -69,6 +69,9 @@ export function LockScreen() {
         }
         setError('Incorrect PIN — try again');
         setPin('');
+      } catch {
+        setError('Could not verify PIN — try again');
+        setPin('');
       } finally {
         setBusy(false);
       }

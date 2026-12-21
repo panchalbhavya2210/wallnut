@@ -30,11 +30,17 @@ import { toast } from '@/stores/ui.store';
 import { ACCOUNT_TYPE_LABELS, listAccounts } from '@/services/accounts.service';
 import { listCategories } from '@/services/categories.service';
 import {
+  OFX_MAPPING,
   autoDetectMapping,
   commitImport,
+  parseOfx,
   previewCsv,
+  previewOfx,
+  statementMetaFromOfx,
   type ImportContext,
+  type StatementMeta,
 } from '@/services/import';
+import { maskAccountNumber } from '@/utils/ofx';
 import { listStagedImportBatches, stageImportPreview } from '@/services/import/staging.service';
 import {
   countTransactionExportRows,
@@ -92,6 +98,9 @@ export default function DataScreen() {
   const money = useMoney();
 
   const [mode, setMode] = useState<'home' | 'map' | 'preview' | 'done'>('home');
+  const [source, setSource] = useState<'csv' | 'ofx'>('csv');
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [statementMeta, setStatementMeta] = useState<StatementMeta | null>(null);
   const [csvText, setCsvText] = useState('');
   const [headers, setHeaders] = useState<string[]>([]);
   const [mapping, setMapping] = useState<ImportMapping>({});
@@ -275,7 +284,7 @@ export default function DataScreen() {
 
   /* --------------------------------- Import -------------------------------- */
 
-  const readPickedFile = async (): Promise<string | null> => {
+  const readPickedFile = async (): Promise<{ text: string; name: string } | null> => {
     const result = await DocumentPicker.getDocumentAsync({
       type: ['text/csv', 'text/comma-separated-values', 'application/csv', 'application/json', 'text/plain', '*/*'],
       copyToCacheDirectory: true,
@@ -283,28 +292,54 @@ export default function DataScreen() {
     });
     if (result.canceled || !result.assets[0]) return null;
     const asset = result.assets[0];
+    const name = asset.name ?? 'file';
     // Web provides the File object directly; native needs the filesystem.
     const file = (asset as unknown as { file?: File }).file;
-    if (file && typeof file.text === 'function') return file.text();
+    if (file && typeof file.text === 'function') return { text: await file.text(), name };
     const { File } = await import('expo-file-system');
     const handle = new File(asset.uri);
-    return handle.text();
+    return { text: await handle.text(), name };
   };
 
   const pickCsv = async () => {
     try {
-      const text = await readPickedFile();
-      if (!text) return;
+      const picked = await readPickedFile();
+      if (!picked) return;
+      const { text, name } = picked;
       if (text.trim().startsWith('{')) {
         toast.error('That looks like a JSON backup — use Restore instead.');
         return;
       }
+      const looksOfx =
+        /\.(ofx|qfx)$/i.test(name) || /OFXHEADER\s*:|<\?OFX|<OFX>/i.test(text);
+      if (looksOfx) {
+        const parsed = parseOfx(text, name);
+        if (!parsed.ok) {
+          toast.error(parsed.error, { title: 'Could not read statement' });
+          return;
+        }
+        setSource('ofx');
+        setFileName(name);
+        setStatementMeta(statementMetaFromOfx(parsed.statement, name));
+        setCsvText(text);
+        setHeaders([]);
+        setMapping(OFX_MAPPING as ImportMapping);
+        setAccountId(accounts.data?.[0]?.id ?? null);
+        setIncludeDuplicates(false);
+        setPreview(null);
+        setMode('map');
+        return;
+      }
       const parsedHeaders = Object.keys(parseCsvHeader(text));
+      setSource('csv');
+      setFileName(name);
+      setStatementMeta(null);
       setCsvText(text);
       setHeaders(parsedHeaders);
       setMapping(autoDetectMapping(parsedHeaders));
       setAccountId(accounts.data?.[0]?.id ?? null);
       setIncludeDuplicates(false);
+      setPreview(null);
       setMode('map');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not read that file');
@@ -318,9 +353,15 @@ export default function DataScreen() {
     }
     setBusyKind('preview');
     try {
-      const context: ImportContext = { mapping, accountId, defaultCategoryId, source: 'csv' };
-      const { preview: next } = await previewCsv(csvText, context);
-      setPreview(next);
+      if (source === 'ofx') {
+        const parsed = await previewOfx(csvText, { accountId, defaultCategoryId, fileName });
+        setPreview(parsed.preview);
+        setStatementMeta(parsed.meta);
+      } else {
+        const context: ImportContext = { mapping, accountId, defaultCategoryId, source: 'csv' };
+        const { preview: next } = await previewCsv(csvText, context);
+        setPreview(next);
+      }
       setMode('preview');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not parse the file');
@@ -334,7 +375,13 @@ export default function DataScreen() {
     if (!preview || !accountId) return;
     setBusyKind('stage');
     try {
-      const stagedBatch = await stageImportPreview(preview, { source: 'csv', accountId, defaultCategoryId });
+      const stagedBatch = await stageImportPreview(preview, {
+        source,
+        accountId,
+        defaultCategoryId,
+        fileName,
+        statement: source === 'ofx' ? statementMeta : null,
+      });
       toast.show(`${stagedBatch.staged} rows staged for review`);
       setMode('home');
       setPreview(null);
@@ -350,7 +397,11 @@ export default function DataScreen() {
     if (!preview || !accountId) return;
     setBusyKind('import');
     try {
-      const outcome = await commitImport(preview, { mapping, accountId, defaultCategoryId, source: 'csv' }, { includeDuplicates });
+      const outcome = await commitImport(
+        preview,
+        { mapping: source === 'ofx' ? (OFX_MAPPING as ImportMapping) : mapping, accountId, defaultCategoryId, source },
+        { includeDuplicates },
+      );
       setResult(outcome);
       setMode('done');
       toast.success(`${outcome.inserted} transactions imported`);
@@ -365,8 +416,9 @@ export default function DataScreen() {
 
   const restore = async () => {
     try {
-      const text = await readPickedFile();
-      if (!text) return;
+      const picked = await readPickedFile();
+      if (!picked) return;
+      const text = picked.text;
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -462,6 +514,9 @@ export default function DataScreen() {
     return (
       <ImportWizard
         mode={mode}
+        source={source}
+        fileName={fileName}
+        statementMeta={statementMeta}
         headers={headers}
         mapping={mapping}
         onMapping={setMapping}
@@ -483,6 +538,9 @@ export default function DataScreen() {
           setMode('home');
           setPreview(null);
           setResult(null);
+          setSource('csv');
+          setStatementMeta(null);
+          setFileName(null);
         }}
         sheet={sheet}
         onSheet={setSheet}
@@ -513,7 +571,7 @@ export default function DataScreen() {
     <ScrollScreen>
       <ScreenHeader
         title="Import & export"
-        subtitle="CSV, JSON backup and restore — all processed on this device"
+        subtitle="CSV, OFX/QFX, JSON backup and restore — all processed on this device"
       />
 
       <View style={{ gap: layout.sectionGap }}>
@@ -705,14 +763,22 @@ export default function DataScreen() {
             title="Import"
             footer={
               <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.item }}>
-                Import runs in four steps: choose a file, map columns, preview rows, then review and confirm. Nothing is
-                saved before you confirm.
+                Import runs in four steps: choose a file, confirm details, preview rows, then review and confirm. Nothing
+                is saved before you confirm. OFX/QFX statements are read automatically — no column mapping needed.
               </AppText>
             }>
             <ListRow
               title="Import CSV"
               subtitle="Choose a file, map columns, preview, then review before saving"
               icon="cloud-upload-outline"
+              onPress={() => void pickCsv()}
+              disabled={busy}
+              chevron
+            />
+            <ListRow
+              title="Import OFX / QFX statement"
+              subtitle="Bank or card statement — balances are checked against your ledger"
+              icon="document-text-outline"
               onPress={() => void pickCsv()}
               disabled={busy}
               chevron
@@ -961,6 +1027,9 @@ const MAPPING_FIELDS: { key: keyof ImportMapping; label: string; required?: bool
 
 function ImportWizard({
   mode,
+  source,
+  fileName,
+  statementMeta,
   headers,
   mapping,
   onMapping,
@@ -991,6 +1060,9 @@ function ImportWizard({
   money,
 }: {
   mode: 'map' | 'preview' | 'done';
+  source: 'csv' | 'ofx';
+  fileName: string | null;
+  statementMeta: StatementMeta | null;
   headers: string[];
   mapping: ImportMapping;
   onMapping: (mapping: ImportMapping) => void;
@@ -1062,10 +1134,20 @@ function ImportWizard({
   return (
     <ScrollScreen>
       <ScreenHeader
-        title={mode === 'map' ? 'Map columns' : mode === 'preview' ? 'Preview import' : 'Import complete'}
+        title={
+          mode === 'map'
+            ? source === 'ofx'
+              ? 'Statement details'
+              : 'Map columns'
+            : mode === 'preview'
+              ? 'Preview import'
+              : 'Import complete'
+        }
         subtitle={
           mode === 'map'
-            ? `Step 2 of 4 · ${headers.length} columns detected`
+            ? source === 'ofx'
+              ? `Step 2 of 4 · ${fileName ?? 'OFX / QFX statement'}`
+              : `Step 2 of 4 · ${headers.length} columns detected`
             : mode === 'preview'
               ? 'Step 3 of 4 · Nothing is saved yet'
               : 'Your ledger has been updated'
@@ -1080,8 +1162,9 @@ function ImportWizard({
               Step 2 of 4
             </AppText>
             <AppText variant="body" style={{ color: d.color.mutedInk }}>
-              Match each Wallnut field to a column from your file. Wallnut pre-filled the matches it recognised — adjust
-              anything that looks wrong before continuing.
+              {source === 'ofx'
+                ? 'OFX and QFX statements are structured, so there are no columns to match. Check the statement details, choose the account it belongs to, then preview the rows.'
+                : 'Match each Wallnut field to a column from your file. Wallnut pre-filled the matches it recognised — adjust anything that looks wrong before continuing.'}
             </AppText>
           </View>
 
@@ -1113,66 +1196,77 @@ function ImportWizard({
             />
           </ListGroup>
 
-          <View style={{ gap: d.space.related }}>
-            <SectionHeader title="Column mapping" />
-            <View>
-              {MAPPING_FIELDS.map((field, index) => {
-                const mappedRaw = mapping[field.key];
-                const mapped = typeof mappedRaw === 'string' && mappedRaw ? mappedRaw : undefined;
-                const sample = sampleFor(mapped, field.key);
-                return (
-                  <React.Fragment key={field.key}>
-                    {index > 0 ? <Divider /> : null}
-                    <Pressable
-                      onPress={() => {
-                        setEditingField(field.key);
-                        onSheet('mapping');
-                      }}
-                      disabled={busy}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${field.label}${field.required ? ', required' : ''}: ${
-                        mapped ? `mapped to ${mapped}${sample ? `, sample ${sample}` : ''}` : 'not mapped'
-                      }. ${mapped ? 'Change column' : 'Choose column'}`}
-                      accessibilityState={{ disabled: busy }}
-                      style={({ pressed }) => ({
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: d.space.item,
-                        minHeight: 56,
-                        paddingVertical: d.space.item,
-                        opacity: busy ? 0.5 : 1,
-                        backgroundColor: pressed ? d.color.pressed : 'transparent',
-                      })}>
-                      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.space.related }}>
-                          <AppText variant="row" style={{ color: d.color.ink }}>
-                            {field.label}
-                          </AppText>
-                          {field.required ? (
-                            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
-                              Required
+          {source === 'ofx' ? (
+            <>
+              <OfxStatementSummary meta={statementMeta} fileName={fileName} money={money} />
+              <InfoBanner
+                message="Rows, dates and amounts are read from the statement automatically. Nothing is saved until you confirm in the review screen. The statement's closing balance is compared with your ledger."
+              />
+            </>
+          ) : (
+            <>
+              <View style={{ gap: d.space.related }}>
+                <SectionHeader title="Column mapping" />
+                <View>
+                  {MAPPING_FIELDS.map((field, index) => {
+                    const mappedRaw = mapping[field.key];
+                    const mapped = typeof mappedRaw === 'string' && mappedRaw ? mappedRaw : undefined;
+                    const sample = sampleFor(mapped, field.key);
+                    return (
+                      <React.Fragment key={field.key}>
+                        {index > 0 ? <Divider /> : null}
+                        <Pressable
+                          onPress={() => {
+                            setEditingField(field.key);
+                            onSheet('mapping');
+                          }}
+                          disabled={busy}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${field.label}${field.required ? ', required' : ''}: ${
+                            mapped ? `mapped to ${mapped}${sample ? `, sample ${sample}` : ''}` : 'not mapped'
+                          }. ${mapped ? 'Change column' : 'Choose column'}`}
+                          accessibilityState={{ disabled: busy }}
+                          style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: d.space.item,
+                            minHeight: 56,
+                            paddingVertical: d.space.item,
+                            opacity: busy ? 0.5 : 1,
+                            backgroundColor: pressed ? d.color.pressed : 'transparent',
+                          })}>
+                          <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.space.related }}>
+                              <AppText variant="row" style={{ color: d.color.ink }}>
+                                {field.label}
+                              </AppText>
+                              {field.required ? (
+                                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                                  Required
+                                </AppText>
+                              ) : null}
+                            </View>
+                            <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={2}>
+                              {mapped
+                                ? `Column: ${mapped}${sample ? ` · Sample: ${sample}` : ''}`
+                                : 'Not mapped'}
                             </AppText>
-                          ) : null}
-                        </View>
-                        <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={2}>
-                          {mapped
-                            ? `Column: ${mapped}${sample ? ` · Sample: ${sample}` : ''}`
-                            : 'Not mapped'}
-                        </AppText>
-                      </View>
-                      <AppText variant="action" style={{ color: d.color.primary }}>
-                        {mapped ? 'Change' : 'Choose'}
-                      </AppText>
-                    </Pressable>
-                  </React.Fragment>
-                );
-              })}
-            </View>
-          </View>
+                          </View>
+                          <AppText variant="action" style={{ color: d.color.primary }}>
+                            {mapped ? 'Change' : 'Choose'}
+                          </AppText>
+                        </Pressable>
+                      </React.Fragment>
+                    );
+                  })}
+                </View>
+              </View>
 
-          <InfoBanner
-            message="Wallnut auto-detected these columns from your file's headers. Adjust anything that looks wrong before continuing — the preview shows exactly what would be imported."
-          />
+              <InfoBanner
+                message="Wallnut auto-detected these columns from your file's headers. Adjust anything that looks wrong before continuing — the preview shows exactly what would be imported."
+              />
+            </>
+          )}
 
           <View style={{ gap: d.space.tight }}>
             <Button
@@ -1213,6 +1307,8 @@ function ImportWizard({
             title="No records saved yet"
             message="Nothing from this file is in your ledger. Review stages rows for you to confirm; importing without review saves them only after a confirmation."
           />
+
+          {statementMeta ? <OfxStatementSummary meta={statementMeta} fileName={fileName} money={money} /> : null}
 
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.item }}>
             <PreviewStat label="New" value={preview.counts.new} tone="ink" />
@@ -1462,6 +1558,98 @@ function ExportFeedbackBlock({
         {feedback.message}
       </AppText>
     </View>
+  );
+}
+
+const OFX_ACCOUNT_TYPE_NAMES: Record<string, string> = {
+  CHECKING: 'Checking',
+  SAVINGS: 'Savings',
+  CREDITCARD: 'Credit card',
+  MONEYMRKT: 'Money market',
+  CREDITLINE: 'Credit line',
+  CD: 'Certificate of deposit',
+};
+
+/** Factual summary of an OFX/QFX statement (account number masked to last 4). */
+function OfxStatementSummary({
+  meta,
+  fileName,
+  money,
+}: {
+  meta: StatementMeta | null;
+  fileName: string | null;
+  money: ReturnType<typeof useMoney>;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  if (!meta) return null;
+
+  const formatDate = (iso?: string | null) => {
+    const parsed = iso ? fromISODate(iso) : null;
+    return parsed ? formatDayMonth(parsed) : null;
+  };
+  const currency = meta.currency ?? money.currency;
+  const formatAmount = (minor: number) => money.format(minor, { currency });
+  const accountType = meta.accountType
+    ? (OFX_ACCOUNT_TYPE_NAMES[meta.accountType.toUpperCase()] ?? meta.accountType)
+    : null;
+  const accountLabel =
+    [maskAccountNumber(meta.accountNumber), accountType].filter(Boolean).join(' · ') || 'Not stated in file';
+  const periodLabel =
+    meta.periodStart && meta.periodEnd
+      ? `${formatDate(meta.periodStart)} – ${formatDate(meta.periodEnd)}`
+      : meta.periodStart
+        ? `From ${formatDate(meta.periodStart)}`
+        : meta.periodEnd
+          ? `Until ${formatDate(meta.periodEnd)}`
+          : 'Not stated in file';
+  const hasClosing = meta.closingBalance !== null && meta.closingBalance !== undefined;
+  const closingQualifier = hasClosing && meta.closingAsOf ? `as of ${formatDate(meta.closingAsOf)}` : null;
+  const hasAvailable = meta.availableBalance !== null && meta.availableBalance !== undefined;
+
+  return (
+    <Card>
+      <SectionHeader title={`${meta.format === 'qfx' ? 'QFX' : 'OFX'} statement`} style={{ marginBottom: d.space.tight }} />
+      {fileName ? (
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {fileName}
+        </AppText>
+      ) : null}
+      <View style={{ marginTop: d.space.related }}>
+        <KeyValueRow
+          label="Institution"
+          value={meta.institution ?? meta.bankId ?? 'Not stated in file'}
+        />
+        <Divider />
+        <KeyValueRow label="Account in file" value={accountLabel} />
+        <Divider />
+        <KeyValueRow label="Period covered" value={periodLabel} />
+        <Divider />
+        <KeyValueRow
+          label="Closing balance"
+          value={
+            <View style={{ alignItems: 'flex-end', gap: d.space.micro }}>
+              <AppText variant="money" style={{ color: d.color.ink }}>
+                {hasClosing ? formatAmount(meta.closingBalance!) : 'Not included'}
+              </AppText>
+              {closingQualifier ? (
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  {closingQualifier}
+                </AppText>
+              ) : null}
+            </View>
+          }
+        />
+        {hasAvailable ? (
+          <>
+            <Divider />
+            <KeyValueRow label="Available balance" value={formatAmount(meta.availableBalance!)} />
+          </>
+        ) : null}
+        <Divider />
+        <KeyValueRow label="Transactions in file" value={String(meta.transactionCount ?? 0)} />
+      </View>
+    </Card>
   );
 }
 
