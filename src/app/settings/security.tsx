@@ -299,7 +299,12 @@ function PinSetupSheet({
   const complete = useCallback(
     async (candidate: string) => {
       if (step === 'current') {
-        const ok = await verifyPin(candidate, currentHash, currentSalt);
+        let ok = false;
+        try {
+          ok = await verifyPin(candidate, currentHash, currentSalt);
+        } catch {
+          ok = false;
+        }
         if (!ok) {
           setError('Incorrect current PIN');
           setPin('');
