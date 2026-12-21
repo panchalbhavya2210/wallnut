@@ -10,7 +10,7 @@ import { Button } from './ui/controls';
 import { currencyInfo, toMinor } from '@/utils/money';
 import { evaluateCalculator, formatCalculatorAmount } from '@/utils/calculator';
 
-const KEYS: { token: string; label: string; kind?: 'operator' | 'action' | 'equals' }[][] = [
+const ROWS: { token: string; label: string; kind?: 'operator' | 'action' | 'equals' }[][] = [
   [
     { token: 'C', label: 'C', kind: 'action' },
     { token: '(', label: '(', kind: 'action' },
@@ -38,15 +38,16 @@ const KEYS: { token: string; label: string; kind?: 'operator' | 'action' | 'equa
   [
     { token: '0', label: '0' },
     { token: '.', label: '.' },
-    { token: 'backspace', label: '⌫', kind: 'action' },
+    { token: 'backspace', label: 'Delete', kind: 'action' },
     { token: '=', label: '=', kind: 'equals' },
   ],
 ];
 
 /**
- * Inline amount calculator for the expense composer. It is display arithmetic
- * only — the value is handed back to the normal amount field, then the existing
- * validation and integer-minor-unit write path still apply.
+ * Inline amount calculator for the expense composer (DESIGN.md §08). It is
+ * display arithmetic only — the value is handed back to the normal amount
+ * field, then the existing validation and integer-minor-unit write path still
+ * apply. Nothing is saved from this sheet.
  */
 export function AmountCalculatorSheet({
   visible,
@@ -60,6 +61,7 @@ export function AmountCalculatorSheet({
   onApply: (minor: number) => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const decimals = currencyInfo(money.currency).decimals;
   const factor = 10 ** decimals;
@@ -110,7 +112,6 @@ export function AmountCalculatorSheet({
       footer={
         <Button
           label={preview ? `Use ${preview}` : 'Enter a valid expression'}
-          icon="checkmark"
           fullWidth
           disabled={!canApply}
           onPress={() => {
@@ -121,90 +122,82 @@ export function AmountCalculatorSheet({
           }}
         />
       }>
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>
         <View
           style={{
-            padding: theme.spacing.lg,
-            borderTopLeftRadius: theme.m3.shape.extraSmall,
-            borderTopRightRadius: theme.m3.shape.extraSmall,
-            backgroundColor: theme.m3.color.surfaceContainerHighest,
-            gap: 4,
+            padding: d.space.block,
+            borderRadius: d.shape.panel,
+            backgroundColor: d.color.mutedSurface,
+            gap: d.space.tight,
           }}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ minWidth: '100%' }}>
             <AppText
-              variant="bodyLarge"
-              tone={expression ? 'secondary' : 'muted'}
-              numberOfLines={1}
-              style={{ flex: 1, textAlign: 'right' }}>
+              variant="body"
+              style={{ flex: 1, textAlign: 'right', color: expression ? d.color.ink : d.color.mutedInk }}
+              numberOfLines={1}>
               {expression || '0'}
             </AppText>
           </ScrollView>
           <AppText
-            variant="headlineLarge"
-            tone={result.ok ? 'primary' : 'negative'}
+            variant="metric"
+            style={{ textAlign: 'right', color: result.ok ? d.color.ink : d.color.expense }}
             numberOfLines={1}
-            adjustsFontSizeToFit
-            style={{ textAlign: 'right' }}>
+            adjustsFontSizeToFit>
             {result.ok ? money.format(toMinor(result.value, decimals)) : '—'}
           </AppText>
           {!result.ok && result.error && expression ? (
-            <AppText variant="caption" tone="negative" style={{ textAlign: 'right' }}>
+            <AppText variant="meta" style={{ textAlign: 'right', color: d.color.expense }} accessibilityLiveRegion="polite">
               {result.error}
             </AppText>
           ) : (
-            <AppText variant="caption" tone="muted" style={{ textAlign: 'right' }}>
+            <AppText variant="meta" style={{ textAlign: 'right', color: d.color.mutedInk }}>
               Tip: 450 + 120 × 2 — totals update as you type.
             </AppText>
           )}
         </View>
 
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm }}>
-          {KEYS.flat().map((key, index) => {
-            const isOperator = key.kind === 'operator';
-            const isAction = key.kind === 'action';
-            const isEquals = key.kind === 'equals';
-            return (
-              <Pressable
-                key={`${key.token}-${index}`}
-                onPress={() => press(key.token)}
-                accessibilityRole="button"
-                accessibilityLabel={key.token === 'backspace' ? 'Backspace' : key.label}
-                style={({ pressed }) => ({
-                  width: '22.8%',
-                  height: 56,
-                  borderRadius: theme.m3.shape.medium,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  backgroundColor: isEquals
-                    ? theme.m3.color.primary
-                    : isOperator
-                      ? theme.m3.color.secondaryContainer
-                      : isAction
-                        ? theme.m3.color.surfaceContainerHighest
-                        : theme.m3.color.surfaceContainerHigh,
-                  opacity: pressed ? 0.72 : 1,
-                })}>
-                {key.token === 'backspace' ? (
-                  <Ionicons name="backspace-outline" size={22} color={theme.m3.color.onSurfaceVariant} />
-                ) : (
-                  <AppText
-                    variant="titleLarge"
-                    style={{
-                      color: isEquals
-                        ? theme.m3.color.onPrimary
-                        : isOperator
-                          ? theme.m3.color.onSecondaryContainer
-                          : theme.m3.color.onSurface,
-                    }}>
-                    {key.label}
-                  </AppText>
-                )}
-              </Pressable>
-            );
-          })}
+        <View style={{ gap: d.space.related }}>
+          {ROWS.map((row, rowIndex) => (
+            <View key={rowIndex} style={{ flexDirection: 'row', gap: d.space.related }}>
+              {row.map((key) => {
+                const isOperator = key.kind === 'operator';
+                const isEquals = key.kind === 'equals';
+                const isDelete = key.token === 'backspace';
+                const background = isEquals
+                  ? d.color.primary
+                  : isOperator
+                    ? d.color.focal
+                    : d.color.mutedSurface;
+                const foreground = isEquals ? d.color.onPrimary : isOperator ? d.color.onFocal : d.color.ink;
+                return (
+                  <Pressable
+                    key={key.token}
+                    onPress={() => press(key.token)}
+                    accessibilityRole="button"
+                    accessibilityLabel={isDelete ? 'Delete last digit' : key.label}
+                    style={({ pressed }) => ({
+                      flex: 1,
+                      minHeight: 52,
+                      borderRadius: d.shape.input,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: pressed ? d.color.pressed : background,
+                    })}>
+                    {isDelete ? (
+                      <Ionicons name="backspace-outline" size={d.size.iconRow} color={foreground} />
+                    ) : (
+                      <AppText variant="section" style={{ color: foreground }}>
+                        {key.label}
+                      </AppText>
+                    )}
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
         </View>
-        <AppText variant="caption" tone="muted">
-          Decimals follow your currency. The result is applied to the amount field; nothing is saved until you tap Save transaction.
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          Decimals follow your currency. The result is applied to the amount field; nothing is saved until you tap Save.
         </AppText>
       </View>
     </BottomSheet>

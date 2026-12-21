@@ -47,6 +47,8 @@ interface UiState {
   notificationsOpen: boolean;
   /** Native drawer state, mirrored here so the root back handler can defer. */
   nativeDrawerOpen: boolean;
+  /** Last selected primary tab, preserved when screens are pushed. */
+  activeTabKey: 'home' | 'transactions' | 'budgets' | 'insights';
 
   setSelectionMode: (enabled: boolean) => void;
   toggleSelected: (id: string) => void;
@@ -61,6 +63,7 @@ interface UiState {
   openNotifications: () => void;
   closeNotifications: () => void;
   setNativeDrawerOpen: (open: boolean) => void;
+  setActiveTabKey: (key: 'home' | 'transactions' | 'budgets' | 'insights') => void;
   showToast: (toast: Omit<ToastMessage, 'id' | 'durationMs'> & { durationMs?: number }) => void;
   dismissToast: (id: number) => void;
 }
@@ -78,6 +81,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   drawerOpen: false,
   notificationsOpen: false,
   nativeDrawerOpen: false,
+  activeTabKey: 'home',
 
   setSelectionMode: (enabled) =>
     set({ selectionMode: enabled, selectedIds: enabled ? get().selectedIds : [] }),
@@ -101,6 +105,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   closeNotifications: () => set({ notificationsOpen: false }),
   setNativeDrawerOpen: (open) => {
     if (get().nativeDrawerOpen !== open) set({ nativeDrawerOpen: open });
+  },
+  setActiveTabKey: (key) => {
+    if (get().activeTabKey !== key) set({ activeTabKey: key });
   },
 
   showToast: (toast) => {

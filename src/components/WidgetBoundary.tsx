@@ -44,19 +44,30 @@ export class WidgetBoundary extends React.Component<Props, State> {
 
 function WidgetFallback({ onRetry }: { onRetry: () => void }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <Card>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-        <Ionicons name="alert-circle-outline" size={18} color={theme.m3.color.warning} />
-        <AppText variant="titleSmall" tone="muted">
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
+        <Ionicons name="alert-circle-outline" size={d.size.iconInline} color={d.color.warning} accessible={false} />
+        <AppText variant="row" style={{ color: d.color.ink }}>
           Card unavailable
         </AppText>
       </View>
-      <AppText variant="bodyMedium" tone="muted" style={{ marginTop: theme.spacing.sm }} numberOfLines={3}>
+      <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.tight }} numberOfLines={3}>
         This card hit a problem and was skipped. Everything else still works.
       </AppText>
-      <Pressable onPress={onRetry} hitSlop={8} style={({ pressed }) => ({ marginTop: theme.spacing.sm, opacity: pressed ? 0.7 : 1 })}>
-        <AppText variant="labelLarge" tone="accent">
+      <Pressable
+        onPress={onRetry}
+        accessibilityRole="button"
+        accessibilityLabel="Try loading this card again"
+        style={({ pressed }) => ({
+          marginTop: d.space.related,
+          minHeight: d.size.touchTarget,
+          alignSelf: 'flex-start',
+          justifyContent: 'center',
+          opacity: pressed ? 0.7 : 1,
+        })}>
+        <AppText variant="action" style={{ color: d.color.primary }}>
           Try again
         </AppText>
       </Pressable>

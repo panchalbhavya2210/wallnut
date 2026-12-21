@@ -211,13 +211,13 @@ export const DEFAULT_SETTINGS: SettingsGroups = {
     showDecimals: false,
   },
   appearance: {
-    // Wallnut 2.0 visual language: a near-black canvas with the indigo accent
-    // from the product reference. Light mode and every other accent remain
-    // available in Settings → Appearance.
-    theme: 'dark',
-    accent: 'indigo',
-    fontFamily: 'inter',
-    palette: 'material',
+    // DESIGN.md contract default: warm paper light canvas, deep petrol
+    // primary and Manrope. Light, dark, AMOLED, all 19 accents and every
+    // bundled typeface remain selectable in Settings → Appearance.
+    theme: 'light',
+    accent: 'botanical',
+    fontFamily: 'manrope',
+    palette: 'wallnut',
     motionScheme: 'expressive',
     cornerStyle: 'round',
     deviceColors: false,
@@ -225,7 +225,7 @@ export const DEFAULT_SETTINGS: SettingsGroups = {
     chartColors: 'theme',
     reduceMotion: false,
     fontScale: 'default',
-    themeVersion: 6,
+    themeVersion: 7,
   },
   charts: {
     trendStyle: 'area',
@@ -362,7 +362,14 @@ export async function loadAllSettings(): Promise<Partial<SettingsGroups>> {
           appearance.palette = 'material';
           appearance.motionScheme = 'expressive';
         }
-        appearance.themeVersion = 6;
+        // Pass 28 — DESIGN.md contract tokens. Existing theme, accent, typeface
+        // and palette choices are preserved; only the version marker advances
+        // so a fresh install uses the contract defaults (light botanical
+        // Manrope) while stored preferences keep working.
+        if ((appearance.themeVersion ?? 0) < 7) {
+          // no destructive migration: user selections are respected
+        }
+        appearance.themeVersion = 7;
         result.appearance = appearance;
         continue;
       }

@@ -1,9 +1,22 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { useColorScheme } from 'react-native';
+import { useColorScheme, type TextStyle } from 'react-native';
 import * as Font from 'expo-font';
 import { useShallow } from 'zustand/react/shallow';
 
 import { accents, type AccentName, type AccentTokens } from './colors';
+import {
+  buildDesignTypography,
+  designMotion,
+  designShapeFor,
+  designSizes,
+  designSpace,
+  fontScaleFactor,
+  layoutForWidth,
+  type DesignLayout,
+  type DesignResolvedColors,
+  type DesignShape,
+  type DesignTypeRole,
+} from './design';
 import { DEFAULT_FONT_ID, fontFamiliesFor, fontModulesFor } from './fonts';
 import { accentGradient, buildChartTokens, buildThemeColors, heroGradient, type ChartTokens, type PaletteChoice, type ResolvedThemeColors } from './palette';
 import { buildM3Typography, m3Motion, m3Shape, m3Size, m3Spacing, type M3ColorRoles, type M3MotionScheme, type M3TypeRole } from './m3';
@@ -27,10 +40,24 @@ export interface Theme {
     type: Record<M3TypeRole, ReturnType<typeof buildM3Typography>[M3TypeRole]>;
     motion: M3MotionScheme;
   };
+  /**
+   * DESIGN.md contract tokens — the source of truth for all visual work.
+   * Screens must compose shared primitives using these named tokens rather
+   * than raw colours, arbitrary gaps or ad-hoc type sizes.
+   */
+  design: {
+    color: DesignResolvedColors;
+    type: Record<DesignTypeRole, TextStyle>;
+    space: typeof designSpace;
+    shape: DesignShape;
+    size: typeof designSizes;
+    motion: typeof designMotion;
+    layout: (width: number) => DesignLayout;
+  };
   chart: ChartTokens;
-  /** Three-stop brand gradient for action surfaces (floating add button). */
+  /** Flat compatibility stops (DESIGN.md forbids decorative gradients). */
   gradient: [string, string, string];
-  /** Deeper three-stop gradient for hero cards that carry white type. */
+  /** Flat deep-petrol stop for the legacy hero until screens migrate. */
   heroGradient: [string, string, string];
   spacing: typeof spacing;
   radius: typeof radius;
@@ -108,14 +135,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       amoled,
     });
     const families = fontFamiliesFor(loadedFontId);
-    // Wallnut is a data-dense finance app, so it runs the M3 scale at 92%
-    // density (still the official proportions, just one step tighter). The
-    // user's text-size setting stacks on top of this base.
-    const density = 0.92;
-    const factor = (fontScale === 'default' ? 1 : fontScale === 'large' ? 1.08 : 1.16) * density;
+    // DESIGN.md §04 role metrics scaled by the user's text-size preference;
+    // the OS font scale stacks on top through React Native text scaling.
+    const factor = fontScaleFactor(fontScale);
     const appTypography = buildTypography(families, factor);
+    const designType = buildDesignTypography(families, factor);
     const m3Type = buildM3Typography(families, factor);
     const scheme = motionScheme === 'standard' ? 'standard' : 'expressive';
+    const designShape = designShapeFor(cornerStyle);
     return {
       mode,
       colors,
@@ -127,14 +154,29 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         type: m3Type,
         motion: m3Motion[scheme],
       },
-      chart: buildChartTokens(mode, resolvedAccent, (palette as PaletteChoice) ?? 'material', deviceColors ? deviceSeed : null),
+      design: {
+        color: colors.design,
+        type: designType,
+        space: designSpace,
+        shape: designShape,
+        size: designSizes,
+        motion: designMotion,
+        layout: layoutForWidth,
+      },
+      chart: buildChartTokens(mode, resolvedAccent, (palette as PaletteChoice) ?? 'material', deviceColors ? deviceSeed : null, amoled),
       gradient: accentGradient(colors.accent.base, mode),
       heroGradient: heroGradient(colors.accent.base, mode),
       spacing,
       radius: radiusFor(cornerStyle),
       typography: appTypography,
       shadow: (level) => shadow(level, mode),
-      motion: { fast: 140, normal: 220, slow: 320, reduceMotion, spring: m3Motion[scheme] },
+      motion: {
+        fast: designMotion.state,
+        normal: designMotion.disclosure,
+        slow: designMotion.sheetIn,
+        reduceMotion,
+        spring: m3Motion[scheme],
+      },
     };
   }, [modePreference, accentName, reduceMotion, systemScheme, fontScale, loadedFontId, palette, deviceSeed, deviceColors, amoled, cornerStyle, motionScheme]);
 
@@ -155,4 +197,6 @@ export function useThemedStyles<T extends Record<string, unknown>>(factory: (the
 
 export type { AccentTokens, TypographyVariant };
 export type { ThemeColors } from './colors';
+export type { DesignColorRoles, DesignLayout, DesignShape, DesignTypeRole } from './design';
 export { accents, typography, spacing, radius };
+export { designShape, designSizes, designSpace, designTypeMetrics, designMotion, layoutForWidth } from './design';

@@ -1,32 +1,55 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, KeyValueRow, Row, ScrollScreen, ScreenHeader, SectionHeader } from '@/components/ui/layout';
+import {
+  Card,
+  Divider,
+  IconName,
+  ListGroup,
+  ScrollScreen,
+  ScreenHeader,
+  SectionHeader,
+} from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { Button, ProgressBar } from '@/components/ui/controls';
+import { Button, Chip, ProgressBar } from '@/components/ui/controls';
+import { LedgerRow, MetricPanel } from '@/components/ui/primitives';
+import { ChartFrame } from '@/components/ui/chart-frame';
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
 import { LineChart } from '@/components/charts';
 import { PeriodChips, CustomRangeSheet } from '@/components/PeriodPicker';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
 import { useSettingsStore } from '@/stores/settings.store';
-import { getMerchantDetail } from '@/services/analytics.service';
+import { getMerchantDetail, type MerchantCategoryRow } from '@/services/analytics.service';
 import { listTransactions } from '@/services/transactions.service';
-import { formatDayMonth, fromISODate, getPeriodRange, toISODate, type DateRange, type PeriodPreset } from '@/utils/date';
-import { formatPercent } from '@/utils/money';
+import {
+  formatDayMonth,
+  formatMonthYear,
+  fromISODate,
+  getPeriodRange,
+  previousRange,
+  toISODate,
+  type DateRange,
+  type PeriodPreset,
+} from '@/utils/date';
 
 /**
- * Merchant detail — the answer to "where did my money go at this business?".
+ * Merchant detail — Detail template (DESIGN.md §08):
+ * identity → exact net figure and comparison → explanation → category mix and
+ * monthly trend → refund-aware transactions.
  *
  * A merchant is the shop/recipient; categories say what the purchase was for.
  * Totals are net of refunds, the share denominator is all spending in the
- * period, and the transaction list is filtered to the same range as the cards.
+ * period, and the transaction list uses the same date range as the summary.
  */
 export default function MerchantDetailScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
   const { name, from, to } = useLocalSearchParams<{ name: string; from?: string; to?: string }>();
   const merchantName = name ? decodeURIComponent(name) : '';
@@ -47,16 +70,18 @@ export default function MerchantDetailScreen() {
     [period, customRange, monthStartDay],
   );
 
+  const chartHeight = layout.width >= 600 ? d.size.chartHeightWide : d.size.chartHeightPhone;
+
   const query = useQuery(async () => {
     if (!merchantName) return null;
-    const from = toISODate(range.start);
-    const to = toISODate(range.end);
+    const fromDate = toISODate(range.start);
+    const toDate = toISODate(range.end);
     const [detail, transactions] = await Promise.all([
       getMerchantDetail({ range }, merchantName),
       listTransactions({
         merchantCanonical: merchantName,
-        from,
-        to,
+        from: fromDate,
+        to: toDate,
         limit: 200,
         includeRefunds: true,
         sort: 'date_desc',
@@ -83,232 +108,276 @@ export default function MerchantDetailScreen() {
   }
 
   const data = query.data;
-  if (!data || (data.detail.count === 0 && data.detail.refundCount === 0)) {
-    return (
-      <ScrollScreen>
-        <ScreenHeader title={merchantName || 'Merchant'} />
-        <EmptyState
-          icon="storefront-outline"
-          title="No activity here"
-          message={`No expenses from ${merchantName || 'this merchant'} in the selected period. Try a wider date range.`}
-        />
-      </ScrollScreen>
-    );
+  const detail = data?.detail ?? null;
+  const isEmpty = !data || (data.detail.count === 0 && data.detail.refundCount === 0);
+  const headerTitle = detail && !isEmpty ? detail.name : merchantName || 'Merchant';
+
+  const previousWindow = previousRange(range);
+  const comparisonTarget =
+    period === 'thisMonth' || period === 'lastMonth' ? formatMonthYear(previousWindow.start) : 'the previous period';
+
+  const difference = detail ? detail.total - detail.previousTotal : 0;
+  let comparisonText: string | null = null;
+  if (detail && detail.change !== null && detail.previousTotal > 0) {
+    if (money.hidden) {
+      comparisonText = 'Amounts hidden';
+    } else if (difference === 0) {
+      comparisonText = `Level with ${comparisonTarget} · ${money.percent(0, 1)} change`;
+    } else {
+      comparisonText = `${money.format(Math.abs(difference))} ${difference > 0 ? 'more' : 'less'} than ${comparisonTarget} · ${money.percent(
+        Math.abs(detail.change),
+        1,
+      )} ${difference > 0 ? 'higher' : 'lower'}`;
+    }
   }
 
-  const { detail, transactions } = data;
+  const ledgerHref = detail
+    ? `/transactions?merchantCanonical=${encodeURIComponent(detail.name)}&merchantName=${encodeURIComponent(
+        detail.name,
+      )}&from=${toISODate(range.start)}&to=${toISODate(range.end)}`
+    : `/transactions?merchantCanonical=${encodeURIComponent(merchantName)}&merchantName=${encodeURIComponent(
+        merchantName,
+      )}&from=${toISODate(range.start)}&to=${toISODate(range.end)}`;
 
   return (
     <ScrollScreen>
       <ScreenHeader
-        title={detail.name}
+        title={headerTitle}
         subtitle="Merchant · where you spent"
         right={
           <View
             style={{
-              width: 40,
-              height: 40,
-              borderRadius: theme.radius.full,
-              backgroundColor: theme.colors.accent.soft,
+              width: d.size.ledgerIcon,
+              height: d.size.ledgerIcon,
+              borderRadius: d.shape.categoryTile,
+              backgroundColor: d.color.mutedSurface,
               alignItems: 'center',
               justifyContent: 'center',
             }}>
-            <Ionicons name="storefront-outline" size={20} color={theme.colors.accent.base} />
+            <Ionicons name="storefront-outline" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
           </View>
         }
       />
 
-      <PeriodChips
-        value={period}
-        onChange={(next) => {
-          if (next === 'custom') {
-            setCustomOpen(true);
-            return;
-          }
-          setPeriod(next);
-        }}
-        options={['thisMonth', 'lastMonth', '30d', '3m', '6m', '1y', 'all', 'custom']}
-        style={{ marginBottom: theme.spacing.lg }}
-      />
-      {period === 'custom' && customRange ? (
-        <Pressable
-          onPress={() => setCustomOpen(true)}
-          style={{ marginTop: -theme.spacing.sm, marginBottom: theme.spacing.md, alignSelf: 'flex-start' }}>
-          <AppText variant="captionMedium" tone="accent">
-            {formatDayMonth(customRange.start)} → {formatDayMonth(customRange.end)} · edit
-          </AppText>
-        </Pressable>
-      ) : null}
-
-      <View style={{ gap: theme.spacing.lg }}>
-        <Card>
-          <View style={{ gap: 4 }}>
-            <AppText variant="caption" tone="muted">
-              Spent {formatDayMonth(range.start)} – {formatDayMonth(range.end)}
-            </AppText>
-            <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: theme.spacing.md }}>
-              <AppText variant="numericLarge" style={{ flexShrink: 1 }} numberOfLines={1}>
-                {money.format(detail.total)}
-              </AppText>
-              {detail.change !== null && detail.previousTotal > 0 ? (
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 4,
-                    paddingHorizontal: theme.spacing.sm,
-                    paddingVertical: 4,
-                    borderRadius: theme.radius.full,
-                    backgroundColor: detail.change > 0 ? theme.colors.negativeSoft : theme.colors.positiveSoft,
-                  }}>
-                  <Ionicons
-                    name={detail.change > 0 ? 'arrow-up' : 'arrow-down'}
-                    size={12}
-                    color={detail.change > 0 ? theme.colors.negative : theme.colors.positive}
-                  />
-                  <AppText variant="numericCaption" tone={detail.change > 0 ? 'negative' : 'positive'}>
-                    {formatPercent(Math.abs(detail.change), 0)} vs previous
-                  </AppText>
-                </View>
-              ) : null}
-            </View>
-            {detail.refunds > 0 ? (
-              <AppText variant="caption" tone="muted">
-                Net of {money.format(detail.refunds)} in refunds · {formatPercent(detail.share, 1)} of all spending this period
-              </AppText>
-            ) : (
-              <AppText variant="caption" tone="muted">
-                {formatPercent(detail.share, 1)} of all spending this period
-              </AppText>
-            )}
-          </View>
-
-          <View style={{ marginTop: theme.spacing.md }}>
-            <KeyValueRow label="Transactions" value={String(detail.count)} />
-            <KeyValueRow label="Average" value={money.format(detail.average)} />
-            <KeyValueRow label="Largest" value={money.format(detail.largest)} />
-            <KeyValueRow label="Last used" value={detail.lastUsed ? formatDayMonth(new Date(detail.lastUsed)) : '—'} />
-          </View>
-        </Card>
-
-        {detail.categories.length > 0 ? (
-          <Card>
-            <AppText variant="titleSmall" style={{ marginBottom: theme.spacing.md }}>
-              What you bought here
-            </AppText>
-            <View style={{ gap: theme.spacing.md }}>
-              {detail.categories.map((category) => (
-                <Pressable
-                  key={category.categoryId ?? 'uncategorised'}
-                  onPress={() => category.categoryId && router.push(`/category/${category.categoryId}` as never)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${category.name}, ${money.format(category.total)}`}
-                  style={{ gap: 6 }}>
-                  <Row justify="space-between">
-                    <Row gap="sm" style={{ flex: 1, minWidth: 0 }}>
-                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: category.color }} />
-                      <AppText variant="bodySmall" numberOfLines={1} style={{ flex: 1 }}>
-                        {category.name}
-                      </AppText>
-                    </Row>
-                    <AppText variant="numericCaption" tone="secondary">
-                      {money.format(category.total)} · {formatPercent(category.share, 0)}
-                    </AppText>
-                  </Row>
-                  <ProgressBar progress={category.share} height={5} color={category.color} />
-                </Pressable>
-              ))}
-            </View>
-          </Card>
-        ) : null}
-
-        {detail.trend.some((point) => point.value > 0) ? (
-          <Card>
-            <AppText variant="titleSmall" style={{ marginBottom: theme.spacing.md }}>
-              Monthly trend
-            </AppText>
-            {detail.trend.filter((point) => point.value > 0).length > 1 ? (
-              <View style={{ marginHorizontal: -8 }}>
-                <LineChart points={detail.trend} height={140} showAverage />
-              </View>
-            ) : (
-              <AppText variant="caption" tone="muted">
-                There is only one month of activity in this range, so there is no trend line to compare yet.
-              </AppText>
-            )}
-          </Card>
-        ) : null}
-
-        <View>
-          <SectionHeader title={`Transactions (${transactions.length})`} actionLabel="Open ledger" onAction={() =>
-            router.push(
-              `/transactions?merchantCanonical=${encodeURIComponent(detail.name)}&merchantName=${encodeURIComponent(detail.name)}&from=${toISODate(range.start)}&to=${toISODate(range.end)}` as never,
-            )
-          } />
-          {transactions.length === 0 ? (
-            <EmptyState
-              icon="receipt-outline"
-              title="No rows in this range"
-              message="The summary and the transaction list always use the same date range."
-            />
-          ) : (
-            <View
-              style={{
-                backgroundColor: theme.colors.surface,
-                borderRadius: theme.radius.lg,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                overflow: 'hidden',
-              }}>
-              {transactions.slice(0, 60).map((row, index) => (
-                <Pressable
-                  key={row.id}
-                  onPress={() => router.push(`/transaction/${row.id}` as never)}
-                  android_ripple={{ color: theme.colors.ripple }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${row.merchant || row.description || 'Transaction'}, ${money.format(row.amount)}`}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: theme.spacing.md,
-                    paddingHorizontal: theme.spacing.lg,
-                    paddingVertical: theme.spacing.md,
-                    borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  }}>
-                  <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
-                    <AppText variant="bodySmall" numberOfLines={1}>
-                      {row.description || row.merchant || 'Transaction'}
-                    </AppText>
-                    <AppText variant="caption" tone="muted" numberOfLines={1}>
-                      {formatDayMonth(new Date(row.date))} · {row.categoryName ?? 'Uncategorised'} · {row.accountName}
-                      {row.type === 'refund' ? ' · refund' : ''}
-                    </AppText>
-                  </View>
-                  <MoneyText amount={row.amount} variant="numericCaption" tone="auto" />
-                </Pressable>
-              ))}
-            </View>
-          )}
-          {transactions.length > 60 ? (
-            <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm, textAlign: 'center' }}>
-              Showing 60 of {transactions.length}. Open the ledger for the full list.
-            </AppText>
-          ) : null}
-        </View>
-
-        <Button
-          label="Open all transactions"
-          variant="secondary"
-          icon="receipt-outline"
-          fullWidth
-          onPress={() =>
-            router.push(
-              `/transactions?merchantCanonical=${encodeURIComponent(detail.name)}&merchantName=${encodeURIComponent(detail.name)}&from=${toISODate(range.start)}&to=${toISODate(range.end)}` as never,
-            )
-          }
+      <View style={{ gap: d.space.block, marginBottom: layout.sectionGap }}>
+        <PeriodChips
+          value={period}
+          onChange={(next) => {
+            if (next === 'custom') {
+              setCustomOpen(true);
+              return;
+            }
+            setPeriod(next);
+          }}
+          options={['thisMonth', 'lastMonth', '30d', '3m', '6m', '1y', 'all', 'custom']}
         />
+        {period === 'custom' && customRange ? (
+          <View style={{ alignItems: 'flex-start' }}>
+            <Chip
+              label={`${formatDayMonth(customRange.start)} → ${formatDayMonth(customRange.end)} · Edit range`}
+              icon="calendar-outline"
+              onPress={() => setCustomOpen(true)}
+              accessibilityLabel={`Custom range from ${formatDayMonth(customRange.start)} to ${formatDayMonth(
+                customRange.end,
+              )}. Edit range`}
+            />
+          </View>
+        ) : null}
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {formatDayMonth(range.start)} – {formatDayMonth(range.end)}
+        </AppText>
       </View>
+
+      {data && detail && !isEmpty ? (
+        <View style={{ gap: layout.sectionGap }}>
+          <MetricPanel
+            variant="focal"
+            label={`Spent · ${formatDayMonth(range.start)} – ${formatDayMonth(range.end)}`}
+            value={
+              <MoneyText
+                amount={detail.total}
+                variant="display"
+                tone="neutral"
+                showSign={false}
+                style={{ color: d.color.onFocal }}
+              />
+            }
+            qualifier={`${detail.count} transaction${detail.count === 1 ? '' : 's'} · ${money.percent(
+              detail.share,
+              1,
+            )} of all spending this period`}
+            supporting={
+              <View style={{ gap: d.space.item }}>
+                <View style={{ gap: d.space.tight }}>
+                  {comparisonText ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: d.space.related }}>
+                      {detail.change !== null && !money.hidden && difference !== 0 ? (
+                        <Ionicons
+                          name={difference > 0 ? 'arrow-up' : 'arrow-down'}
+                          size={d.size.iconInline}
+                          color={d.color.onFocal}
+                          accessible={false}
+                          style={{ marginTop: d.space.micro }}
+                        />
+                      ) : null}
+                      <AppText variant="body" style={{ flex: 1, color: d.color.onFocal }}>
+                        {comparisonText}
+                      </AppText>
+                    </View>
+                  ) : (
+                    <AppText variant="body" style={{ color: d.color.onFocal }}>
+                      No previous data for comparison
+                    </AppText>
+                  )}
+                </View>
+                <AppText variant="body" style={{ color: d.color.onFocal }}>
+                  {detail.refunds > 0
+                    ? `Merchant totals are net of ${money.format(detail.refunds)} in refunds across ${detail.refundCount} refund${
+                        detail.refundCount === 1 ? '' : 's'
+                      }.`
+                    : 'Merchant totals are net of refunds; none were recorded in this period.'}
+                </AppText>
+                <View>
+                  <FocalStatRow
+                    label="Transactions"
+                    value={
+                      <AppText variant="money" style={{ color: d.color.onFocal }}>
+                        {String(detail.count)}
+                      </AppText>
+                    }
+                  />
+                  <FocalStatRow
+                    label="Average"
+                    value={
+                      <MoneyText
+                        amount={detail.average}
+                        variant="money"
+                        tone="neutral"
+                        showSign={false}
+                        style={{ color: d.color.onFocal }}
+                      />
+                    }
+                  />
+                  <FocalStatRow
+                    label="Largest"
+                    value={
+                      <MoneyText
+                        amount={detail.largest}
+                        variant="money"
+                        tone="neutral"
+                        showSign={false}
+                        style={{ color: d.color.onFocal }}
+                      />
+                    }
+                  />
+                  <FocalStatRow
+                    label="Last used"
+                    value={
+                      <AppText variant="money" style={{ color: d.color.onFocal }}>
+                        {detail.lastUsed ? formatDayMonth(new Date(detail.lastUsed)) : '—'}
+                      </AppText>
+                    }
+                  />
+                </View>
+              </View>
+            }
+          />
+
+          {detail.categories.length > 0 ? (
+            <ListGroup title="What you bought here">
+              {detail.categories.map((category) => (
+                <CategoryMixRow
+                  key={category.categoryId ?? category.name}
+                  category={category}
+                  onPress={
+                    category.categoryId
+                      ? () => router.push(`/category/${category.categoryId}` as never)
+                      : undefined
+                  }
+                />
+              ))}
+            </ListGroup>
+          ) : null}
+
+          {detail.trend.some((point) => point.value > 0) ? (
+            <Card>
+              <AppText variant="section" style={{ color: d.color.ink, marginBottom: d.space.related }}>
+                Monthly trend
+              </AppText>
+              {detail.trend.filter((point) => point.value > 0).length > 1 ? (
+                <ChartFrame height={chartHeight} accessibilityLabel={`Monthly spending trend for ${detail.name}`}>
+                  <LineChart
+                    points={detail.trend}
+                    height={chartHeight}
+                    color={d.color.primary}
+                    showAverage
+                  />
+                </ChartFrame>
+              ) : (
+                <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                  There is only one month of activity in this range, so there is no trend line to compare yet.
+                </AppText>
+              )}
+            </Card>
+          ) : null}
+
+          <View>
+            <SectionHeader
+              title={`Transactions (${data.transactions.length})`}
+              actionLabel="Open ledger"
+              onAction={() => router.push(ledgerHref as never)}
+            />
+            {data.transactions.length === 0 ? (
+              <EmptyState
+                title="No rows in this range"
+                message="The summary and the transaction list always use the same date range."
+                actionLabel="Try last 3 months"
+                onAction={() => setPeriod('3m')}
+              />
+            ) : (
+              <View>
+                {data.transactions.slice(0, 60).map((row, index) => (
+                  <React.Fragment key={row.id}>
+                    {index > 0 ? <Divider inset={d.size.ledgerIcon + d.size.ledgerRowGap} /> : null}
+                    <LedgerRow
+                      title={row.merchant || row.description || 'Transaction'}
+                      subtitle={`${formatDayMonth(new Date(row.date))} · ${row.categoryName ?? 'Uncategorised'} · ${
+                        row.accountName
+                      }${row.type === 'refund' ? ' · Refund' : ''}`}
+                      amountMinor={row.amount}
+                      amountTone="auto"
+                      showSign
+                      icon={row.categoryIcon ? (row.categoryIcon as IconName) : 'pricetag-outline'}
+                      iconColor={row.categoryColor ?? d.color.primary}
+                      onPress={() => router.push(`/transaction/${row.id}` as never)}
+                    />
+                  </React.Fragment>
+                ))}
+              </View>
+            )}
+            {data.transactions.length > 60 ? (
+              <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.related, textAlign: 'center' }}>
+                Showing 60 of {data.transactions.length}. Open the ledger for the full list.
+              </AppText>
+            ) : null}
+          </View>
+
+          <Button
+            label="Open all transactions"
+            variant="secondary"
+            icon="receipt-outline"
+            fullWidth
+            onPress={() => router.push(ledgerHref as never)}
+          />
+        </View>
+      ) : (
+        <EmptyState
+          title="No activity here"
+          message={`No expenses from ${merchantName || 'this merchant'} in the selected period. Try a wider date range.`}
+          actionLabel="Try last 3 months"
+          onAction={() => setPeriod('3m')}
+        />
+      )}
 
       <CustomRangeSheet
         visible={customOpen}
@@ -320,5 +389,64 @@ export default function MerchantDetailScreen() {
         }}
       />
     </ScrollScreen>
+  );
+}
+
+/* ------------------------------ Supporting rows ---------------------------- */
+
+function FocalStatRow({ label, value }: { label: string; value: React.ReactNode }) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: d.space.item,
+        minHeight: 32,
+        paddingVertical: d.space.tight,
+      }}>
+      <AppText variant="body" style={{ flex: 1, color: d.color.onFocal }}>
+        {label}
+      </AppText>
+      {value}
+    </View>
+  );
+}
+
+function CategoryMixRow({
+  category,
+  onPress,
+}: {
+  category: MerchantCategoryRow;
+  onPress?: () => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  const money = useMoney();
+  return (
+    <View style={{ paddingBottom: money.hidden ? 0 : d.space.item }}>
+      <LedgerRow
+        title={category.name}
+        subtitle={`${money.percent(category.share, 0)} of spending here${
+          category.count > 0 ? ` · ${category.count} transaction${category.count === 1 ? '' : 's'}` : ''
+        }`}
+        amountMinor={category.total}
+        amountTone="neutral"
+        showSign={false}
+        icon={category.icon ? (category.icon as IconName) : 'pricetag-outline'}
+        iconColor={category.color}
+        onPress={onPress}
+        accessibilityHint={onPress ? 'Opens category detail' : undefined}
+      />
+      {!money.hidden ? (
+        <ProgressBar
+          progress={category.share}
+          height={d.size.progressTrack}
+          style={{ marginLeft: d.size.ledgerIcon + d.size.ledgerRowGap }}
+        />
+      ) : null}
+    </View>
   );
 }

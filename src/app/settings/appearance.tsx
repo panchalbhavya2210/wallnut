@@ -3,10 +3,11 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Font from 'expo-font';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { accents, type AccentName } from '@/theme/colors';
 import { FONT_OPTIONS, fontOption } from '@/theme/fonts';
-import { Card, ListGroup, Row, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
+import { ScreenHeader, ScrollScreen } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Chip, SettingSwitch } from '@/components/ui/controls';
 import { useSettingsStore } from '@/stores/settings.store';
@@ -14,32 +15,79 @@ import { toast } from '@/stores/ui.store';
 import { getDevicePaletteSeed, type DevicePaletteResult } from '@/services/device-palette/device-palette.service';
 
 /**
- * Appearance — theme, accent, shape, text and motion. Changes apply instantly
- * because the theme is built from this store on every render.
+ * Appearance — Preferences template (DESIGN.md §08): plain sections directly
+ * on the canvas, controls aligned to the page gutter, no nested cards or
+ * doubled inner padding. Theme/type changes apply instantly.
  */
-function ColorToken({ label, value }: { label: string; value: string }) {
+function Swatch({ label, value }: { label: string; value: string }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={{ flex: 1, minWidth: 0, gap: 5, alignItems: 'center' }}>
+    <View style={{ flex: 1, minWidth: 0, gap: d.space.tight, alignItems: 'center' }}>
       <View
         style={{
           width: '100%',
-          height: 38,
-          borderRadius: theme.radius.md,
+          height: 32,
+          borderRadius: d.shape.input,
           backgroundColor: value,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: theme.colors.border,
+          borderColor: d.color.divider,
         }}
       />
-      <AppText variant="caption" tone="muted" numberOfLines={1} style={{ fontSize: 10 }}>
+      <AppText variant="meta" numberOfLines={1} style={{ color: d.color.mutedInk }}>
         {label}
       </AppText>
     </View>
   );
 }
 
+function OptionTile({
+  label,
+  icon,
+  selected,
+  onPress,
+  accessibilityLabel,
+}: {
+  label: string;
+  icon?: keyof typeof Ionicons.glyphMap;
+  selected: boolean;
+  onPress: () => void;
+  accessibilityLabel?: string;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ selected }}
+      style={({ pressed }) => ({
+        flex: 1,
+        minHeight: 64,
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: d.space.tight,
+        paddingVertical: d.space.item,
+        paddingHorizontal: d.space.related,
+        borderRadius: d.shape.input,
+        borderWidth: selected ? 2 : 1,
+        borderColor: selected ? d.color.primary : d.color.outline,
+        backgroundColor: selected ? d.color.focal : d.color.surface,
+        opacity: pressed ? 0.8 : 1,
+      })}>
+      {icon ? <Ionicons name={icon} size={d.size.iconToolbar} color={selected ? d.color.onFocal : d.color.mutedInk} /> : null}
+      <AppText variant="action" style={{ color: selected ? d.color.onFocal : d.color.ink }}>
+        {label}
+      </AppText>
+    </Pressable>
+  );
+}
+
 export default function AppearanceSettings() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const appearance = useSettingsStore((state) => state.appearance);
   const updateAppearance = useSettingsStore((state) => state.update);
   const [devicePalette, setDevicePalette] = useState<DevicePaletteResult | null>(null);
@@ -85,189 +133,205 @@ export default function AppearanceSettings() {
   const themeLabel = appearance.theme === 'system' ? 'System' : appearance.theme === 'dark' ? 'Dark' : 'Light';
   const accentLabel = accents[appearance.accent as AccentName]?.label ?? appearance.accent;
   const boxy = appearance.cornerStyle === 'boxy';
+  const selectedFontId = appearance.fontFamily ?? 'manrope';
 
   return (
     <ScrollScreen>
       <ScreenHeader title="Appearance" subtitle={`${themeLabel} · ${accentLabel} · ${boxy ? 'Boxy' : 'Round'} corners`} />
 
-      <View style={{ gap: theme.spacing.lg }}>
-        <ListGroup title="Preview">
-          <View style={{ padding: theme.spacing.lg }}>
-            <Card style={{ backgroundColor: theme.colors.inputBackground }}>
-              <Row justify="space-between" style={{ marginBottom: theme.spacing.sm }}>
-                <AppText variant="bodySmall" tone="secondary">
-                  Income
-                </AppText>
-                <MoneyText amount={35_000_00} variant="numericBody" tone="positive" />
-              </Row>
-              <Row justify="space-between" style={{ marginBottom: theme.spacing.sm }}>
-                <AppText variant="bodySmall" tone="secondary">
-                  Expense
-                </AppText>
-                <MoneyText amount={-1_820_50} variant="numericBody" tone="negative" />
-              </Row>
-              <Row justify="space-between">
-                <AppText variant="bodySmall" tone="secondary">
-                  Transfer
-                </AppText>
-                <MoneyText amount={-2_000_00} variant="numericBody" tone="neutral" />
-              </Row>
-              <Row gap="sm" style={{ marginTop: theme.spacing.lg }}>
-                <Chip label="Selected" selected />
-                <Chip label="Default" />
-              </Row>
-            </Card>
+      <View style={{ gap: layout.sectionGap }}>
+        {/* Preview — one real ledger-style panel with synthetic values */}
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Preview
+          </AppText>
+          <View
+            style={{
+              padding: d.space.block,
+              borderRadius: d.shape.panel,
+              backgroundColor: d.color.surface,
+              gap: d.space.item,
+            }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 28 }}>
+              <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                Income
+              </AppText>
+              <MoneyText amount={35_000_00} variant="money" tone="positive" />
+            </View>
+            <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: d.color.divider }} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 28 }}>
+              <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                Expense
+              </AppText>
+              <MoneyText amount={-1_820_50} variant="money" tone="negative" />
+            </View>
+            <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: d.color.divider }} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 28 }}>
+              <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                Transfer
+              </AppText>
+              <MoneyText amount={-2_000_00} variant="money" tone="neutral" />
+            </View>
+            <View style={{ flexDirection: 'row', gap: d.size.chipGap, marginTop: d.space.tight }}>
+              <Chip label="Selected" selected />
+              <Chip label="Default" />
+            </View>
           </View>
-        </ListGroup>
+        </View>
 
-        <ListGroup title="Theme">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row gap="sm">
-              {themeOptions.map((option) => (
+        {/* Theme */}
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Theme
+          </AppText>
+          <View style={{ flexDirection: 'row', gap: d.space.related }}>
+            {themeOptions.map((option) => (
+              <OptionTile
+                key={option.value}
+                label={option.label}
+                icon={option.icon}
+                selected={appearance.theme === option.value}
+                accessibilityLabel={`${option.label} theme`}
+                onPress={() => updateAppearance('appearance', { theme: option.value })}
+              />
+            ))}
+          </View>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            System follows your device setting automatically.
+          </AppText>
+          {appearance.theme !== 'light' ? (
+            <SettingSwitch
+              title="AMOLED black"
+              subtitle="True-black canvas on OLED screens — cards keep their separation"
+              value={appearance.amoled}
+              onValueChange={(value) => updateAppearance('appearance', { amoled: value })}
+            />
+          ) : null}
+        </View>
+
+        {/* Primary colour */}
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Primary colour
+          </AppText>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
+            {(Object.keys(accents) as AccentName[]).map((name) => {
+              const tokens = theme.mode === 'dark' ? accents[name].dark : accents[name].light;
+              const selected = appearance.accent === name;
+              return (
                 <Pressable
-                  key={option.value}
-                  onPress={() => updateAppearance('appearance', { theme: option.value })}
-                  android_ripple={{ color: theme.colors.ripple }}
-                  style={{
-                    flex: 1,
+                  key={name}
+                  onPress={() => {
+                    updateAppearance('appearance', { accent: name });
+                    toast.show(`${accents[name].label} accent`);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${accents[name].label} accent`}
+                  accessibilityState={{ selected }}
+                  style={({ pressed }) => ({
+                    width: d.size.touchTarget,
+                    height: d.size.touchTarget,
+                    borderRadius: d.shape.chip,
                     alignItems: 'center',
-                    gap: 6,
-                    paddingVertical: theme.spacing.lg,
-                    borderRadius: theme.radius.md,
-                    borderWidth: StyleSheet.hairlineWidth * 2,
-                    borderColor: appearance.theme === option.value ? theme.colors.accent.base : theme.colors.border,
-                    backgroundColor: appearance.theme === option.value ? theme.colors.accent.soft : theme.colors.inputBackground,
-                  }}>
-                  <Ionicons
-                    name={option.icon}
-                    size={20}
-                    color={appearance.theme === option.value ? theme.colors.accent.base : theme.colors.textSecondary}
+                    justifyContent: 'center',
+                    borderWidth: selected ? 2 : 1,
+                    borderColor: selected ? d.color.primary : d.color.divider,
+                    backgroundColor: selected ? d.color.focal : 'transparent',
+                    opacity: pressed ? 0.75 : 1,
+                  })}>
+                  <View
+                    style={{
+                      width: 26,
+                      height: 26,
+                      borderRadius: 13,
+                      backgroundColor: tokens.base,
+                    }}
                   />
-                  <AppText variant="bodySmall" tone={appearance.theme === option.value ? 'accent' : 'secondary'}>
-                    {option.label}
+                </Pressable>
+              );
+            })}
+          </View>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            {accentLabel} · used for buttons, selected states and charts. Income and expense colours never change.
+          </AppText>
+        </View>
+
+        {/* Semantic colours */}
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Semantic colours
+          </AppText>
+          <View style={{ flexDirection: 'row', gap: d.space.related }}>
+            <Swatch label="Primary" value={d.color.primary} />
+            <Swatch label="Income" value={d.color.income} />
+            <Swatch label="Expense" value={d.color.expense} />
+            <Swatch label="Warning" value={d.color.warning} />
+            <Swatch label="Canvas" value={d.color.canvas} />
+          </View>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Income, expense and warning are deliberately fixed so financial meaning stays consistent when you switch themes, accents or
+            typefaces.
+          </AppText>
+        </View>
+
+        {/* Shape */}
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Shape
+          </AppText>
+          <View style={{ flexDirection: 'row', gap: d.space.related }}>
+            {(['round', 'boxy'] as const).map((option) => {
+              const selected = (appearance.cornerStyle ?? 'round') === option;
+              return (
+                <Pressable
+                  key={option}
+                  onPress={() => updateAppearance('appearance', { cornerStyle: option })}
+                  accessibilityRole="button"
+                  accessibilityLabel={option === 'boxy' ? 'Boxy corners' : 'Round corners'}
+                  accessibilityState={{ selected }}
+                  style={({ pressed }) => ({
+                    flex: 1,
+                    minHeight: 64,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: d.space.related,
+                    paddingVertical: d.space.item,
+                    borderRadius: d.shape.input,
+                    borderWidth: selected ? 2 : 1,
+                    borderColor: selected ? d.color.primary : d.color.outline,
+                    backgroundColor: selected ? d.color.focal : d.color.surface,
+                    opacity: pressed ? 0.8 : 1,
+                  })}>
+                  <View
+                    style={{
+                      width: 44,
+                      height: 28,
+                      borderRadius: option === 'boxy' ? d.shape.panel : d.shape.focalPanel * 0.65,
+                      borderWidth: 1.5,
+                      borderColor: selected ? d.color.onFocal : d.color.mutedInk,
+                    }}
+                  />
+                  <AppText variant="action" style={{ color: selected ? d.color.onFocal : d.color.ink }}>
+                    {option === 'boxy' ? 'Boxy' : 'Round'}
                   </AppText>
                 </Pressable>
-              ))}
-            </Row>
-            <AppText variant="caption" tone="muted">
-              System follows your device setting automatically.
-            </AppText>
-            {appearance.theme !== 'light' ? (
-              <View style={{ borderRadius: theme.radius.md, backgroundColor: theme.colors.inputBackground, overflow: 'hidden' }}>
-                <SettingSwitch
-                  title="AMOLED black"
-                  subtitle="True-black canvas on OLED screens — cards keep their separation"
-                  value={appearance.amoled}
-                  onValueChange={(value) => updateAppearance('appearance', { amoled: value })}
-                />
-              </View>
-            ) : null}
+              );
+            })}
           </View>
-        </ListGroup>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Boxy uses moderate 8–12 corners on cards, inputs and sheets; circles stay circular.
+          </AppText>
+        </View>
 
-        <ListGroup title="Primary colour">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {(Object.keys(accents) as AccentName[]).map((name) => {
-                const tokens = theme.mode === 'dark' ? accents[name].dark : accents[name].light;
-                const selected = appearance.accent === name;
-                return (
-                  <Pressable
-                    key={name}
-                    onPress={() => {
-                      updateAppearance('appearance', { accent: name });
-                      toast.show(`${accents[name].label} accent`);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${accents[name].label} accent`}
-                    accessibilityState={{ selected }}
-                    android_ripple={{ color: theme.colors.ripple, borderless: true }}
-                    style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: theme.radius.full,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      borderWidth: selected ? 2 : StyleSheet.hairlineWidth,
-                      borderColor: selected ? tokens.base : theme.colors.border,
-                    }}>
-                    <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: tokens.base }} />
-                  </Pressable>
-                );
-              })}
-            </View>
-            <AppText variant="caption" tone="muted">
-              {accentLabel} · used for buttons, selected states and charts. Income and expense colours never change.
+        {/* Type & motion */}
+        <View style={{ gap: d.space.section }}>
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Typeface
             </AppText>
-          </View>
-        </ListGroup>
-
-        <ListGroup title="Semantic colours">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
-              <ColorToken label="Primary" value={theme.colors.accent.base} />
-              <ColorToken label="Success" value={theme.colors.positive} />
-              <ColorToken label="Danger" value={theme.colors.negative} />
-              <ColorToken label="Warning" value={theme.colors.warning} />
-              <ColorToken label="Canvas" value={theme.colors.background} />
-            </View>
-            <AppText variant="caption" tone="muted">
-              Green, red and amber are deliberately fixed: money in, money out and needs attention. That keeps financial meaning
-              consistent even when you switch themes, accents or typefaces.
-            </AppText>
-          </View>
-        </ListGroup>
-
-        <ListGroup title="Shape">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row gap="sm">
-              {(['round', 'boxy'] as const).map((option) => {
-                const selected = (appearance.cornerStyle ?? 'round') === option;
-                return (
-                  <Pressable
-                    key={option}
-                    onPress={() => updateAppearance('appearance', { cornerStyle: option })}
-                    android_ripple={{ color: theme.colors.ripple }}
-                    accessibilityRole="button"
-                    accessibilityLabel={option === 'boxy' ? 'Boxy corners' : 'Round corners'}
-                    accessibilityState={{ selected }}
-                    style={{
-                      flex: 1,
-                      alignItems: 'center',
-                      gap: theme.spacing.sm,
-                      paddingVertical: theme.spacing.lg,
-                      borderRadius: theme.radius.md,
-                      borderWidth: StyleSheet.hairlineWidth * 2,
-                      borderColor: selected ? theme.colors.accent.base : theme.colors.border,
-                      backgroundColor: selected ? theme.colors.accent.soft : theme.colors.inputBackground,
-                    }}>
-                    <View
-                      style={{
-                        width: 48,
-                        height: 34,
-                        borderRadius: option === 'boxy' ? 2 : 12,
-                        borderWidth: 1.5,
-                        borderColor: selected ? theme.colors.accent.base : theme.colors.textSecondary,
-                      }}
-                    />
-                    <AppText variant="bodySmall" tone={selected ? 'accent' : 'secondary'}>
-                      {option === 'boxy' ? 'Boxy' : 'Round'}
-                    </AppText>
-                  </Pressable>
-                );
-              })}
-            </Row>
-            <AppText variant="caption" tone="muted">
-              Boxy sharpens cards, inputs and sheets. Avatars and status dots stay circular.
-            </AppText>
-          </View>
-        </ListGroup>
-
-        <ListGroup title="Text & motion">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row gap="sm" wrap>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
               {FONT_OPTIONS.map((option) => {
-                const selected = (appearance.fontFamily ?? 'inter') === option.id;
+                const selected = selectedFontId === option.id;
                 return (
                   <Pressable
                     key={option.id}
@@ -275,35 +339,42 @@ export default function AppearanceSettings() {
                       updateAppearance('appearance', { fontFamily: option.id });
                       toast.show(`${option.label} typeface`);
                     }}
-                    android_ripple={{ color: theme.colors.ripple }}
-                    style={{
-                      paddingHorizontal: theme.spacing.md,
-                      paddingVertical: theme.spacing.sm,
-                      borderRadius: theme.radius.lg,
-                      borderWidth: StyleSheet.hairlineWidth * 2,
-                      borderColor: selected ? theme.colors.accent.base : theme.colors.border,
-                      backgroundColor: selected ? theme.colors.accent.soft : theme.colors.inputBackground,
-                    }}>
+                    accessibilityRole="button"
+                    accessibilityLabel={`${option.label} typeface`}
+                    accessibilityState={{ selected }}
+                    style={({ pressed }) => ({
+                      minHeight: d.size.touchTarget,
+                      justifyContent: 'center',
+                      paddingHorizontal: d.space.item,
+                      borderRadius: d.shape.input,
+                      borderWidth: selected ? 2 : 1,
+                      borderColor: selected ? d.color.primary : d.color.outline,
+                      backgroundColor: selected ? d.color.focal : d.color.surface,
+                      opacity: pressed ? 0.8 : 1,
+                    })}>
                     <AppText
                       style={{
-                        fontFamily: fontsLoaded[option.id] ? option.families.semibold : undefined,
-                        fontSize: 15,
-                        color: selected ? theme.colors.accent.base : theme.colors.text,
+                        fontFamily: fontsLoaded[option.id] ? option.families.semibold : d.type.action.fontFamily,
+                        fontSize: d.type.action.fontSize,
+                        lineHeight: d.type.action.lineHeight,
+                        color: selected ? d.color.onFocal : d.color.ink,
                       }}>
                       {option.label}
                     </AppText>
                   </Pressable>
                 );
               })}
-            </Row>
-            <AppText variant="caption" tone="muted">
+            </View>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               {fontOption(appearance.fontFamily).note} Each family ships four weights and is stored on-device.
             </AppText>
+          </View>
 
-            <AppText variant="captionMedium" tone="secondary">
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
               Text size
             </AppText>
-            <Row gap="sm">
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               {(['default', 'large', 'xlarge'] as const).map((scale) => (
                 <Chip
                   key={scale}
@@ -312,63 +383,65 @@ export default function AppearanceSettings() {
                   onPress={() => updateAppearance('appearance', { fontScale: scale })}
                 />
               ))}
-            </Row>
-
-            <View style={{ borderRadius: theme.radius.md, backgroundColor: theme.colors.inputBackground, overflow: 'hidden' }}>
-              <SettingSwitch
-                title="Reduce motion"
-                subtitle="Disables chart reveals and count-up animations"
-                value={appearance.reduceMotion}
-                onValueChange={(value) => updateAppearance('appearance', { reduceMotion: value })}
-              />
             </View>
           </View>
-        </ListGroup>
 
-        <ListGroup title="Advanced">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <AppText variant="captionMedium" tone="secondary">
-              Color system
+          <SettingSwitch
+            title="Reduce motion"
+            subtitle="Disables chart reveals, count-up numbers and custom movement"
+            value={appearance.reduceMotion}
+            onValueChange={(value) => updateAppearance('appearance', { reduceMotion: value })}
+          />
+        </View>
+
+        {/* Advanced */}
+        <View style={{ gap: d.space.section }}>
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Advanced
             </AppText>
-            <Row gap="sm">
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Colour system
+            </AppText>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               <Chip
-                label="Material 3 Expressive"
+                label="Material 3 tonal"
                 selected={appearance.palette === 'material'}
                 onPress={() => updateAppearance('appearance', { palette: 'material' })}
               />
               <Chip
-                label="Wallnut classic"
+                label="Wallnut contract"
                 selected={appearance.palette === 'wallnut'}
                 onPress={() => updateAppearance('appearance', { palette: 'wallnut' })}
               />
-            </Row>
+            </View>
             {appearance.palette === 'material' ? (
-              <View style={{ borderRadius: theme.radius.md, backgroundColor: theme.colors.inputBackground, overflow: 'hidden' }}>
-                <SettingSwitch
-                  title="Use device colours"
-                  subtitle={devicePalette?.detail ?? 'Checking device support…'}
-                  value={appearance.deviceColors}
-                  onValueChange={(value) => {
-                    if (value && devicePalette && !devicePalette.available) {
-                      toast.show(devicePalette.detail);
-                    }
-                    updateAppearance('appearance', { deviceColors: value });
-                  }}
-                />
-              </View>
+              <SettingSwitch
+                title="Use device colours"
+                subtitle={devicePalette?.detail ?? 'Checking device support…'}
+                value={appearance.deviceColors}
+                onValueChange={(value) => {
+                  if (value && devicePalette && !devicePalette.available) {
+                    toast.show(devicePalette.detail);
+                  }
+                  updateAppearance('appearance', { deviceColors: value });
+                }}
+              />
             ) : null}
-            <AppText variant="caption" tone="muted">
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               {appearance.palette === 'wallnut'
-                ? 'Wallnut classic keeps the hand-tuned canvas; components still use M3 roles.'
+                ? 'Wallnut contract uses the warm paper canvas, deep petrol primary and pale mint focal tokens.'
                 : appearance.deviceColors
-                  ? 'Tonal surfaces follow your wallpaper.'
-                  : `Tonal surfaces derive from the ${accentLabel.toLowerCase()} accent.`}
+                  ? 'Tonal primary and focal roles follow your wallpaper; surfaces stay on the contract canvas.'
+                  : `Tonal primary and focal roles derive from the ${accentLabel.toLowerCase()} accent.`}
             </AppText>
+          </View>
 
-            <AppText variant="captionMedium" tone="secondary">
-              Motion
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Motion feel
             </AppText>
-            <Row gap="sm">
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               <Chip
                 label="Expressive"
                 selected={(appearance.motionScheme ?? 'expressive') === 'expressive'}
@@ -379,18 +452,17 @@ export default function AppearanceSettings() {
                 selected={appearance.motionScheme === 'standard'}
                 onPress={() => updateAppearance('appearance', { motionScheme: 'standard' })}
               />
-            </Row>
-            <AppText variant="caption" tone="muted">
+            </View>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               {(appearance.motionScheme ?? 'expressive') === 'expressive'
-                ? 'Springy, physical motion for key interactions (M3 Expressive).'
-                : 'Minimal bounce for a calmer, utilitarian feel.'}
+                ? 'Springy, physical motion for key interactions.'
+                : 'Calmer, minimal movement.'}
             </AppText>
           </View>
-        </ListGroup>
+        </View>
 
-        <AppText variant="caption" tone="muted" style={{ paddingHorizontal: theme.spacing.xs }}>
-          Wallnut now follows Material 3 Expressive: color roles, the M3 type scale, expressive shapes and spring‑based motion.
-          Every screen inherits the tokens from the root provider.
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          Every screen inherits these tokens from the root provider — spacing, type scale, shape, colour roles and motion.
         </AppText>
       </View>
     </ScrollScreen>

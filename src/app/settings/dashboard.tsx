@@ -1,21 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
+import { asc, eq } from 'drizzle-orm';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { AppText } from '@/components/ui/text';
-import { Button, Chip, IconButton } from '@/components/ui/controls';
+import { Button, Chip, IconButton, SegmentedControl, SettingSwitch } from '@/components/ui/controls';
 import { BottomSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
-import { Row, ScreenHeader, ScrollScreen, IconName } from '@/components/ui/layout';
+import { Divider, ListGroup, ScreenHeader, ScrollScreen, type IconName } from '@/components/ui/layout';
+import { EmptyState } from '@/components/ui/feedback';
 import { useQuery } from '@/hooks/useQuery';
 import { toast } from '@/stores/ui.store';
 import { useSettingsStore } from '@/stores/settings.store';
 import { getDb } from '@/db/client';
 import { dashboardWidgets, type DashboardWidget } from '@/db/schema';
-import { asc, eq } from 'drizzle-orm';
 import { getWidgetDefinition, listWidgetDefinitions, WIDGET_PRESETS } from '@/components/widgets';
 import { createId } from '@/utils/id';
 import { notifyDbChanged } from '@/stores/db.store';
@@ -24,14 +26,59 @@ import { PeriodChips } from '@/components/PeriodPicker';
 import { useChartSettings } from '@/hooks/useChartSettings';
 
 /**
- * Customise dashboard — drag to reorder, toggle visibility, size each widget,
- * give any widget its own period, apply presets or reset to the default set.
+ * Customise dashboard — Preferences template (DESIGN.md §06/§08): plain
+ * grouped controls directly on the canvas. Drag to reorder (or use the move
+ * up/down buttons), toggle visibility, size each widget, give any widget its
+ * own period, apply presets or reset to the default set.
  */
 
-const ROW_HEIGHT = 58;
+/** Approximate row height for drag distance → row index. Rows flow and grow. */
+const DRAG_STEP = 112;
+
+const PERIOD_LABELS: Record<string, string> = {
+  '7d': '7 days',
+  '30d': '30 days',
+  '3m': '3 months',
+  '6m': '6 months',
+  '1y': '1 year',
+  thisMonth: 'This month',
+  lastMonth: 'Last month',
+};
+
+function periodLabel(value: string): string {
+  return PERIOD_LABELS[value] ?? value;
+}
+
+function LabeledControl({
+  label,
+  helper,
+  children,
+}: {
+  label: string;
+  helper?: string;
+  children: React.ReactNode;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+      <AppText variant="row" style={{ color: d.color.ink }}>
+        {label}
+      </AppText>
+      {children}
+      {helper ? (
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {helper}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
 
 export default function DashboardSettings() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const density = useSettingsStore((state) => state.dashboard.density);
   const defaultPeriod = useSettingsStore((state) => state.dashboard.defaultPeriod);
   const updateDashboard = useSettingsStore((state) => state.update);
@@ -144,167 +191,236 @@ export default function DashboardSettings() {
         right={<IconButton icon="add" onPress={() => setAddingOpen(true)} accessibilityLabel="Add widget" />}
       />
 
-      <View style={{ gap: theme.spacing.lg }}>
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="label" tone="muted">
-            PRESETS
-          </AppText>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm }}>
+      <View style={{ gap: layout.sectionGap }}>
+        <ListGroup
+          title="Presets"
+          footer={
+            <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.related }}>
+              Presets swap which widgets appear. Everything stays editable afterwards.
+            </AppText>
+          }>
+          <View style={{ paddingVertical: d.space.item, flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
             {Object.entries(WIDGET_PRESETS).map(([key, preset]) => (
-              <Chip key={key} label={preset.label} onPress={() => applyPreset(key)} />
-            ))}
-          </View>
-          <AppText variant="caption" tone="muted">
-            Presets swap which widgets appear. Everything stays editable afterwards.
-          </AppText>
-        </View>
-
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="label" tone="muted">
-            SHOWN — LONG-PRESS THE HANDLE TO DRAG
-          </AppText>
-          <View style={{ height: visible.length * ROW_HEIGHT }}>
-            {visible.map((widget, index) => (
-              <DraggableWidgetRow
-                key={widget.id}
-                widget={widget}
-                index={index}
-                total={visible.length}
-                onReorder={reorder}
-                onToggle={() => toggleVisibility(widget, false)}
-                onConfigure={() => setConfiguring(widget)}
-                isFirst={index === 0}
-                isLast={index === visible.length - 1}
-                onMoveUp={() => reorder(index, Math.max(0, index - 1))}
-                onMoveDown={() => reorder(index, Math.min(visible.length - 1, index + 1))}
+              <Button
+                key={key}
+                label={preset.label}
+                variant="secondary"
+                accessibilityLabel={`Apply the ${preset.label} preset`}
+                onPress={() => void applyPreset(key)}
               />
             ))}
           </View>
+        </ListGroup>
+
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Shown widgets
+          </AppText>
+          <View>
+            {visible.map((widget, index) => (
+              <React.Fragment key={widget.id}>
+                {index > 0 ? <Divider /> : null}
+                <DraggableWidgetRow
+                  widget={widget}
+                  index={index}
+                  total={visible.length}
+                  onReorder={reorder}
+                  onToggle={() => void toggleVisibility(widget, false)}
+                  onConfigure={() => setConfiguring(widget)}
+                  isFirst={index === 0}
+                  isLast={index === visible.length - 1}
+                  onMoveUp={() => void reorder(index, Math.max(0, index - 1))}
+                  onMoveDown={() => void reorder(index, Math.min(visible.length - 1, index + 1))}
+                />
+              </React.Fragment>
+            ))}
+          </View>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Long-press the handle to drag, or use move up and move down. Tap a widget to configure it.
+          </AppText>
         </View>
 
         {hidden.length > 0 ? (
-          <View style={{ gap: theme.spacing.sm }}>
-            <AppText variant="label" tone="muted">
-              HIDDEN
-            </AppText>
-            <View style={{ borderRadius: theme.radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border, overflow: 'hidden' }}>
-              {hidden.map((widget, index) => {
-                const definition = getWidgetDefinition(widget.type);
-                return (
-                  <Row
-                    key={widget.id}
-                    gap="md"
-                    justify="space-between"
+          <ListGroup title="Hidden widgets">
+            {hidden.map((widget) => {
+              const definition = getWidgetDefinition(widget.type);
+              const title = definition?.title ?? widget.type;
+              return (
+                <Pressable
+                  key={widget.id}
+                  onPress={() => void toggleVisibility(widget, true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Show ${title}`}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: d.space.item,
+                    minHeight: 56,
+                    paddingVertical: d.space.related,
+                    backgroundColor: pressed ? d.color.pressed : 'transparent',
+                  })}>
+                  <View
                     style={{
-                      paddingHorizontal: theme.spacing.lg,
-                      height: ROW_HEIGHT,
-                      borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                      borderTopColor: theme.colors.border,
-                      opacity: 0.7,
+                      width: d.size.ledgerIcon,
+                      height: d.size.ledgerIcon,
+                      borderRadius: d.shape.categoryTile,
+                      backgroundColor: d.color.mutedSurface,
+                      alignItems: 'center',
+                      justifyContent: 'center',
                     }}>
-                    <Row gap="md" style={{ flex: 1 }}>
-                      <Ionicons name={(definition?.icon ?? 'apps-outline') as IconName} size={17} color={theme.colors.muted} />
-                      <AppText variant="bodyMedium" numberOfLines={1}>
-                        {definition?.title ?? widget.type}
-                      </AppText>
-                    </Row>
-                    <IconButton icon="add-circle-outline" onPress={() => toggleVisibility(widget, true)} accessibilityLabel="Show widget" />
-                  </Row>
-                );
-              })}
-            </View>
-          </View>
+                    <Ionicons
+                      name={(definition?.icon ?? 'apps-outline') as IconName}
+                      size={d.size.iconRow}
+                      color={d.color.mutedInk}
+                      accessible={false}
+                    />
+                  </View>
+                  <AppText variant="row" numberOfLines={2} style={{ color: d.color.ink, flex: 1 }}>
+                    {title}
+                  </AppText>
+                  <AppText variant="action" style={{ color: d.color.primary }}>
+                    Show
+                  </AppText>
+                </Pressable>
+              );
+            })}
+          </ListGroup>
         ) : null}
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="label" tone="muted">
-            DENSITY
-          </AppText>
-          <Row gap="sm">
-            <Chip label="Comfortable" selected={density === 'comfortable'} onPress={() => updateDashboard('dashboard', { density: 'comfortable' })} />
-            <Chip label="Compact" selected={density === 'compact'} onPress={() => updateDashboard('dashboard', { density: 'compact' })} />
-          </Row>
-        </View>
+        <ListGroup title="Density">
+          <LabeledControl
+            label="Row density"
+            helper="Compact tightens row padding; gutters, text size and touch targets stay the same.">
+            <SegmentedControl
+              options={[
+                { value: 'comfortable' as const, label: 'Comfortable' },
+                { value: 'compact' as const, label: 'Compact' },
+              ]}
+              value={density}
+              onChange={(value) => updateDashboard('dashboard', { density: value })}
+            />
+          </LabeledControl>
+        </ListGroup>
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="label" tone="muted">
-            DEFAULT PERIOD FOR WIDGETS
-          </AppText>
-          <PeriodChips
-            value={defaultPeriod}
-            onChange={(period) => updateDashboard('dashboard', { defaultPeriod: period })}
-            options={['7d', '30d', '3m', '6m', '1y', 'thisMonth', 'lastMonth']}
-          />
-          <AppText variant="caption" tone="muted">
-            Individual widgets can override this from their configure sheet.
-          </AppText>
-        </View>
+        <ListGroup
+          title="Default period for widgets"
+          footer={
+            <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.related }}>
+              Individual widgets can override this from their configure sheet.
+            </AppText>
+          }>
+          <View style={{ paddingVertical: d.space.item }}>
+            <PeriodChips
+              value={defaultPeriod}
+              onChange={(period) => updateDashboard('dashboard', { defaultPeriod: period })}
+              options={['7d', '30d', '3m', '6m', '1y', 'thisMonth', 'lastMonth']}
+            />
+          </View>
+        </ListGroup>
 
-        <Button label="Reset to default dashboard" variant="secondary" icon="refresh-outline" onPress={resetToDefault} />
-
-        <View style={{ gap: theme.spacing.xs }}>
-          <AppText variant="label" tone="muted">
-            AVAILABLE WIDGETS
-          </AppText>
+        <ListGroup title="Available widgets">
           {listWidgetDefinitions().map((definition) => (
-            <Row key={definition.type} gap="md" justify="space-between" style={{ paddingVertical: theme.spacing.sm }}>
-              <Row gap="md" style={{ flex: 1 }}>
-                <Ionicons name={definition.icon} size={16} color={theme.colors.textSecondary} />
-                <View style={{ flex: 1 }}>
-                  <AppText variant="bodySmall">{definition.title}</AppText>
-                  <AppText variant="caption" tone="muted">
-                    {definition.description}
-                  </AppText>
-                </View>
-              </Row>
+            <View
+              key={definition.type}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: d.space.item,
+                minHeight: 56,
+                paddingVertical: d.space.item,
+              }}>
+              <Ionicons name={definition.icon} size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+              <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                <AppText variant="row" style={{ color: d.color.ink }}>
+                  {definition.title}
+                </AppText>
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  {definition.description}
+                </AppText>
+              </View>
               {usedTypes.has(definition.type) ? (
-                <AppText variant="caption" tone="muted">
-                  on dashboard
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  On dashboard
                 </AppText>
               ) : (
-                <IconButton icon="add" onPress={() => addWidget(definition.type)} accessibilityLabel={`Add ${definition.title}`} />
+                <IconButton
+                  icon="add"
+                  onPress={() => void addWidget(definition.type)}
+                  accessibilityLabel={`Add ${definition.title}`}
+                />
               )}
-            </Row>
+            </View>
           ))}
+        </ListGroup>
+
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Reset dashboard
+          </AppText>
+          <AppText variant="body" style={{ color: d.color.mutedInk }}>
+            Resetting replaces the widget arrangement with the Overview preset. Your transactions, accounts and budgets are
+            untouched.
+          </AppText>
+          <Button
+            label="Reset to default dashboard"
+            variant="secondary"
+            icon="refresh-outline"
+            onPress={() => void resetToDefault()}
+            style={{ alignSelf: 'flex-start' }}
+          />
         </View>
       </View>
 
       {/* Add widget sheet (kept for quick access from the header) */}
       <BottomSheet visible={addingOpen} onClose={() => setAddingOpen(false)} title="Add widget">
-        <View style={{ gap: theme.spacing.sm }}>
-          {availableTypes.length === 0 ? (
-            <AppText variant="bodySmall" tone="muted">
-              Every widget is already on your dashboard. Hide one to re-add it later.
-            </AppText>
-          ) : (
-            availableTypes.map((definition) => (
-              <Pressable
-                key={definition.type}
-                onPress={() => addWidget(definition.type)}
-                android_ripple={{ color: theme.colors.ripple }}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md, paddingVertical: theme.spacing.md }}>
-                <View
-                  style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: theme.radius.md,
-                    backgroundColor: theme.colors.neutralSoft,
+        {availableTypes.length === 0 ? (
+          <EmptyState
+            title="All widgets are shown"
+            message="Every widget is already on your dashboard. Hide one to re-add it later."
+            compact
+          />
+        ) : (
+          <View>
+            {availableTypes.map((definition, index) => (
+              <React.Fragment key={definition.type}>
+                {index > 0 ? <Divider /> : null}
+                <Pressable
+                  onPress={() => void addWidget(definition.type)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Add ${definition.title}`}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                  }}>
-                  <Ionicons name={definition.icon} size={17} color={theme.colors.textSecondary} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <AppText variant="bodyMedium">{definition.title}</AppText>
-                  <AppText variant="caption" tone="muted">
-                    {definition.description}
-                  </AppText>
-                </View>
-                <Ionicons name="add" size={18} color={theme.colors.accent.base} />
-              </Pressable>
-            ))
-          )}
-        </View>
+                    gap: d.space.item,
+                    minHeight: 56,
+                    paddingVertical: d.space.item,
+                    backgroundColor: pressed ? d.color.pressed : 'transparent',
+                  })}>
+                  <View
+                    style={{
+                      width: d.size.ledgerIcon,
+                      height: d.size.ledgerIcon,
+                      borderRadius: d.shape.categoryTile,
+                      backgroundColor: d.color.focal,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}>
+                    <Ionicons name={definition.icon} size={d.size.iconRow} color={d.color.onFocal} accessible={false} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                    <AppText variant="row" style={{ color: d.color.ink }}>
+                      {definition.title}
+                    </AppText>
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      {definition.description}
+                    </AppText>
+                  </View>
+                  <Ionicons name="add" size={d.size.iconRow} color={d.color.primary} accessible={false} />
+                </Pressable>
+              </React.Fragment>
+            ))}
+          </View>
+        )}
       </BottomSheet>
 
       {/* Configure sheet */}
@@ -343,13 +459,14 @@ function DraggableWidgetRow({
   onMoveDown: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const definition = getWidgetDefinition(widget.type);
   const translateY = useSharedValue(0);
   const [dragging, setDragging] = useState(false);
 
   const commit = useCallback(
     (offsetY: number) => {
-      const target = Math.max(0, Math.min(total - 1, index + Math.round(offsetY / ROW_HEIGHT)));
+      const target = Math.max(0, Math.min(total - 1, index + Math.round(offsetY / DRAG_STEP)));
       onReorder(index, target);
       translateY.value = 0;
     },
@@ -377,7 +494,6 @@ function DraggableWidgetRow({
     transform: [{ translateY: translateY.value }],
     zIndex: dragging ? 10 : 1,
     opacity: dragging ? 0.96 : 1,
-    shadowOpacity: dragging ? 0.25 : 0,
   }));
 
   let config: { period?: PeriodPreset } = {};
@@ -387,51 +503,68 @@ function DraggableWidgetRow({
     config = {};
   }
 
+  const title = definition?.title ?? widget.type;
+
   return (
-    <Animated.View
-      style={[
-        {
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          top: index * ROW_HEIGHT,
-          height: ROW_HEIGHT,
-          backgroundColor: dragging ? theme.colors.surfaceElevated : 'transparent',
-        },
-        style,
-      ]}>
+    <Animated.View style={[{ backgroundColor: dragging ? d.color.surface : 'transparent' }, style]}>
       <View
         style={{
           flexDirection: 'row',
           alignItems: 'center',
-          gap: theme.spacing.sm,
-          height: ROW_HEIGHT,
-          paddingHorizontal: theme.spacing.md,
-          borderRadius: theme.radius.md,
-          borderWidth: StyleSheet.hairlineWidth,
-          borderColor: theme.colors.border,
-          backgroundColor: theme.colors.surface,
-          marginBottom: 6,
+          gap: d.space.item,
+          paddingVertical: d.space.related,
+          minHeight: 96,
         }}>
         <GestureDetector gesture={pan}>
-          <View style={{ padding: 6 }} accessibilityLabel="Drag handle">
-            <Ionicons name="reorder-three-outline" size={20} color={theme.colors.muted} />
+          <View
+            accessible
+            accessibilityRole="adjustable"
+            accessibilityLabel={`Drag handle for ${title}`}
+            accessibilityHint="Long-press and drag, or use the move up and move down buttons"
+            style={{
+              width: d.size.touchTarget,
+              height: d.size.touchTarget,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}>
+            <Ionicons name="reorder-three-outline" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
           </View>
         </GestureDetector>
-        <Pressable onPress={onConfigure} style={{ flex: 1 }} android_ripple={{ color: theme.colors.ripple }}>
-          <AppText variant="bodyMedium" numberOfLines={1}>
-            {definition?.title ?? widget.type}
+        <Pressable
+          onPress={onConfigure}
+          accessibilityRole="button"
+          accessibilityLabel={`Configure ${title}`}
+          style={({ pressed }) => ({
+            flex: 1,
+            minWidth: 0,
+            minHeight: d.size.touchTarget,
+            justifyContent: 'center',
+            gap: d.space.micro,
+            opacity: pressed ? 0.7 : 1,
+          })}>
+          <AppText variant="row" numberOfLines={2} style={{ color: d.color.ink }}>
+            {title}
           </AppText>
-          <AppText variant="caption" tone="muted">
+          <AppText variant="meta" numberOfLines={2} style={{ color: d.color.mutedInk }}>
             {widget.width === 'half' ? 'Half width' : 'Full width'} ·{' '}
-            {config.period ? config.period.toUpperCase() : `default (${'—'})`}
+            {config.period ? periodLabel(config.period) : 'Dashboard default'}
           </AppText>
         </Pressable>
-        <View style={{ alignItems: 'flex-end' }}>
-          <IconButton icon={isFirst ? 'chevron-up-outline' : 'chevron-up'} onPress={onMoveUp} disabled={isFirst} size={30} accessibilityLabel="Move up" />
-          <IconButton icon={isLast ? 'chevron-down-outline' : 'chevron-down'} onPress={onMoveDown} disabled={isLast} size={30} accessibilityLabel="Move down" />
+        <View style={{ alignItems: 'center' }}>
+          <IconButton
+            icon={isFirst ? 'chevron-up-outline' : 'chevron-up'}
+            onPress={onMoveUp}
+            disabled={isFirst}
+            accessibilityLabel="Move up"
+          />
+          <IconButton
+            icon={isLast ? 'chevron-down-outline' : 'chevron-down'}
+            onPress={onMoveDown}
+            disabled={isLast}
+            accessibilityLabel="Move down"
+          />
         </View>
-        <IconButton icon="eye-off-outline" onPress={onToggle} size={34} accessibilityLabel="Hide widget" />
+        <IconButton icon="eye-off-outline" onPress={onToggle} accessibilityLabel="Hide widget" />
       </View>
     </Animated.View>
   );
@@ -449,6 +582,7 @@ function WidgetConfigSheet({
   onChanged: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const defaultPeriod = useSettingsStore((state) => state.dashboard.defaultPeriod);
   const chartDefaults = useChartSettings();
   const [config, setConfig] = useState<Record<string, unknown>>({});
@@ -485,7 +619,7 @@ function WidgetConfigSheet({
       onClose={onClose}
       title={definition?.title ?? 'Widget'}
       footer={
-        <Row gap="sm">
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
           <Button
             label="Remove from dashboard"
             variant="danger"
@@ -497,94 +631,96 @@ function WidgetConfigSheet({
               onChanged();
               toast.show('Widget removed');
             }}
-            style={{ flex: 1 }}
+            style={{ flexGrow: 1, flexBasis: 130 }}
           />
-          <Button label="Done" onPress={onClose} style={{ flex: 1 }} />
-        </Row>
+          <Button label="Done" onPress={onClose} style={{ flexGrow: 1, flexBasis: 100 }} />
+        </View>
       }>
-      <View style={{ gap: theme.spacing.xl, paddingBottom: theme.spacing.md }}>
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="captionMedium" tone="secondary">
+      <View style={{ gap: d.space.section, paddingBottom: d.space.block }}>
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="row" style={{ color: d.color.ink }}>
             Width
           </AppText>
-          <Row gap="sm">
-            <Chip label="Half" selected={widget.width === 'half'} onPress={() => update({ width: 'half' })} />
-            <Chip label="Full" selected={widget.width === 'full'} onPress={() => update({ width: 'full' })} />
-          </Row>
+          <SegmentedControl
+            options={[
+              { value: 'half' as const, label: 'Half' },
+              { value: 'full' as const, label: 'Full' },
+            ]}
+            value={widget.width === 'half' ? 'half' : 'full'}
+            onChange={(value) => void update({ width: value })}
+          />
         </View>
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="captionMedium" tone="secondary">
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="row" style={{ color: d.color.ink }}>
             Height
           </AppText>
-          <Row gap="sm">
-            <Chip label="Compact" selected={widget.height === 'compact'} onPress={() => update({ height: 'compact' })} />
-            <Chip label="Medium" selected={widget.height === 'medium'} onPress={() => update({ height: 'medium' })} />
-            <Chip label="Tall" selected={widget.height === 'tall'} onPress={() => update({ height: 'tall' })} />
-          </Row>
+          <SegmentedControl
+            options={[
+              { value: 'compact' as const, label: 'Compact' },
+              { value: 'medium' as const, label: 'Medium' },
+              { value: 'tall' as const, label: 'Tall' },
+            ]}
+            value={widget.height === 'compact' ? 'compact' : widget.height === 'tall' ? 'tall' : 'medium'}
+            onChange={(value) => void update({ height: value })}
+          />
         </View>
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="captionMedium" tone="secondary">
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="row" style={{ color: d.color.ink }}>
             Period
           </AppText>
-          <Row gap="sm" wrap>
-            <Chip label="Dashboard default" selected={!period} onPress={() => updateConfig({ period: undefined })} />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+            <Chip label="Dashboard default" selected={!period} onPress={() => void updateConfig({ period: undefined })} />
             {(['7d', '30d', '3m', '6m', '1y', 'thisMonth', 'lastMonth'] as PeriodPreset[]).map((entry) => (
-              <Chip key={entry} label={entry.toUpperCase()} selected={period === entry} onPress={() => updateConfig({ period: entry })} />
+              <Chip
+                key={entry}
+                label={periodLabel(entry)}
+                selected={period === entry}
+                onPress={() => void updateConfig({ period: entry })}
+              />
             ))}
-          </Row>
-          <AppText variant="caption" tone="muted">
-            Dashboard default is currently {defaultPeriod.toUpperCase()}.
+          </View>
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Dashboard default is currently {periodLabel(defaultPeriod).toLowerCase()}.
           </AppText>
         </View>
 
         {widget.type === 'spending_trend' || widget.type === 'net_worth_trend' ? (
-          <View style={{ gap: theme.spacing.sm }}>
-            <AppText variant="captionMedium" tone="secondary">
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="row" style={{ color: d.color.ink }}>
               Chart
             </AppText>
-            <Row gap="sm" wrap>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               <Chip
                 label="Global default"
                 selected={config.chart === undefined}
-                onPress={() => updateConfig({ chart: undefined })}
+                onPress={() => void updateConfig({ chart: undefined })}
               />
-              <Chip label="Line" selected={config.chart === 'line'} onPress={() => updateConfig({ chart: 'line' })} />
-              <Chip label="Area" selected={config.chart === 'area'} onPress={() => updateConfig({ chart: 'area' })} />
-              <Chip label="Bars" selected={config.chart === 'bar'} onPress={() => updateConfig({ chart: 'bar' })} />
-            </Row>
-            <AppText variant="caption" tone="muted">
+              <Chip label="Line" selected={config.chart === 'line'} onPress={() => void updateConfig({ chart: 'line' })} />
+              <Chip label="Area" selected={config.chart === 'area'} onPress={() => void updateConfig({ chart: 'area' })} />
+              <Chip label="Bars" selected={config.chart === 'bar'} onPress={() => void updateConfig({ chart: 'bar' })} />
+            </View>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               Global default is {chartDefaults.trendStyle === 'bar' ? 'bars' : chartDefaults.trendStyle === 'area' ? 'area' : 'line'}.
-              {' '}A widget choice only affects this card.
+              A widget choice only affects this card.
             </AppText>
-            <Chip
-              label="Average line"
-              selected={config.showAverage === undefined ? chartDefaults.showAverage : config.showAverage === true}
-              onPress={() =>
-                updateConfig({
-                  showAverage:
-                    (config.showAverage === undefined ? chartDefaults.showAverage : config.showAverage === true) ? false : true,
-                })
-              }
+            <SettingSwitch
+              title="Average line"
+              value={config.showAverage === undefined ? chartDefaults.showAverage : config.showAverage === true}
+              onValueChange={(value) => void updateConfig({ showAverage: value })}
             />
-            <Chip
-              label="Grid lines"
-              selected={config.showGrid === undefined ? chartDefaults.showGrid : config.showGrid === true}
-              onPress={() =>
-                updateConfig({
-                  showGrid: (config.showGrid === undefined ? chartDefaults.showGrid : config.showGrid === true) ? false : true,
-                })
-              }
+            <SettingSwitch
+              title="Grid lines"
+              value={config.showGrid === undefined ? chartDefaults.showGrid : config.showGrid === true}
+              onValueChange={(value) => void updateConfig({ showGrid: value })}
             />
           </View>
         ) : null}
 
-        <Pressable onPress={() => onClose()} android_ripple={{ color: theme.colors.ripple }}>
-          <AppText variant="caption" tone="muted">
-            Widgets read live from your ledger — changes appear on Home immediately.
-          </AppText>
-        </Pressable>
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          Widgets read live from your ledger — changes appear on Home immediately.
+        </AppText>
       </View>
     </BottomSheet>
   );

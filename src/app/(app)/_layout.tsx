@@ -1,5 +1,5 @@
 import React from 'react';
-import { View } from 'react-native';
+import { View, useWindowDimensions } from 'react-native';
 import { Redirect } from 'expo-router';
 import { Drawer, type DrawerContentComponentProps } from 'expo-router/drawer';
 
@@ -19,6 +19,9 @@ import { WallnutDrawerContent } from '@/components/DrawerContent';
 export default function AppLayout() {
   const onboarded = useSettingsStore((state) => state.general.onboarded);
   const theme = useTheme();
+  const d = theme.design;
+  const { width } = useWindowDimensions();
+  const drawerWidth = Math.min(360, Math.max(240, width - 56));
 
   // Tell the user when the app posted scheduled payments on launch — the local
   // equivalent of a “payment processed” notification.
@@ -62,16 +65,15 @@ export default function AppLayout() {
     () => ({
       headerShown: false,
       drawerType: 'front' as const,
-      // The header/More buttons open the single root overlay. Edge-swipe on the
-      // native drawer competed with the Insights pager and produced a second
-      // open/close state machine, so it is deliberately off.
+      // One drawer only: the root overlay handles every open/toggle. Edge-swipe
+      // on the native drawer is deliberately off.
       swipeEnabled: false,
       freezeOnBlur: true,
-      overlayColor: theme.mode === 'dark' ? 'rgba(0, 0, 0, 0.6)' : 'rgba(0, 0, 0, 0.42)',
-      drawerStyle: { width: 316, backgroundColor: theme.colors.surface },
-      sceneStyle: { backgroundColor: theme.colors.background },
+      overlayColor: d.color.scrim,
+      drawerStyle: { width: drawerWidth, backgroundColor: d.color.surface },
+      sceneStyle: { backgroundColor: d.color.canvas },
     }),
-    [theme],
+    [d.color.scrim, d.color.surface, d.color.canvas, drawerWidth],
   );
 
   if (!onboarded) return <Redirect href="/onboarding" />;

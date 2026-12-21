@@ -1,16 +1,24 @@
-import React, { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import React, { useState } from 'react';
+import { View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, IconName, ScrollScreen, ScreenHeader, Row, KeyValueRow } from '@/components/ui/layout';
+import {
+  Card,
+  Divider,
+  IconName,
+  KeyValueRow,
+  ScrollScreen,
+  ScreenHeader,
+  SectionHeader,
+} from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { Button, ProgressBar, Chip } from '@/components/ui/controls';
+import { Button, ProgressBar } from '@/components/ui/controls';
+import { LedgerRow, MetricPanel, PrivacyBoundary } from '@/components/ui/primitives';
 import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
 import { LineChart } from '@/components/charts';
 import { AccountEditor } from '@/components/AccountEditor';
-import { AnimatedMoney, Gauge } from '@/components/Gauge';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
@@ -29,15 +37,17 @@ import {
 import { getAccountBalanceTrend, getPeriodSummary, getTrend } from '@/services/analytics.service';
 import { listTransactions } from '@/services/transactions.service';
 import { formatDayMonth, formatMonthYear, getPeriodRange, previousRange } from '@/utils/date';
-import { formatPercent } from '@/utils/money';
 
 /**
- * Account detail — balance history, this-vs-last period flows, credit-card
- * panel with available credit and due dates, investment valuation, and the
- * actions that keep the ledger honest: reconcile, adjust, archive.
+ * Account detail — Detail template (DESIGN.md §08):
+ * identity header → focal balance panel → credit card / investment panels →
+ * balance history chart → plain period flows → recent ledger rows → actions
+ * (reconcile, archive/restore).
  */
 export default function AccountDetailScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
   const { id } = useLocalSearchParams<{ id: string }>();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
@@ -87,6 +97,21 @@ export default function AccountDetailScreen() {
     toast.show(account.isArchived ? 'Account restored' : 'Account archived');
   };
 
+  const balanceAmount = liability ? Math.abs(account.currentBalance) : account.currentBalance;
+  const activitySummary = `${counts.count} transaction${counts.count === 1 ? '' : 's'}${
+    counts.min ? ` · since ${formatDayMonth(new Date(counts.min))}` : ''
+  }`;
+  const cardLimit = card?.account.creditLimit ?? null;
+  const cardUtilisation = card?.utilizationPercent ?? null;
+  const utilisationColor =
+    cardUtilisation === null
+      ? d.color.primary
+      : cardUtilisation >= 100
+        ? d.color.expense
+        : cardUtilisation > 70
+          ? d.color.warning
+          : d.color.primary;
+
   return (
     <ScrollScreen>
       <ScreenHeader
@@ -94,277 +119,302 @@ export default function AccountDetailScreen() {
         subtitle={`${ACCOUNT_TYPE_LABELS[account.type]}${account.institution ? ` · ${account.institution}` : ''}${
           account.isArchived ? ' · archived' : ''
         }`}
-        right={
-          <Row gap="xs">
-            <Button label="Edit" variant="ghost" size="sm" onPress={() => setEditorOpen(true)} />
-          </Row>
-        }
+        right={<Button label="Edit" variant="ghost" onPress={() => setEditorOpen(true)} />}
       />
 
-      <View style={{ gap: theme.spacing.lg }}>
-        {/* Balance hero */}
-        <Card>
-          <AppText variant="label" tone="muted">
-            {liability ? 'OUTSTANDING' : 'BALANCE'}
-          </AppText>
-          <AppText variant="numericLarge" style={{ marginTop: 6 }} tone={liability && account.currentBalance < 0 ? 'negative' : 'primary'}>
-            {money.format(liability ? Math.abs(account.currentBalance) : account.currentBalance)}
-          </AppText>
-          <AppText variant="caption" tone="muted" style={{ marginTop: 4 }}>
-            {counts.count} transactions{counts.min ? ` · since ${formatDayMonth(new Date(counts.min))}` : ''}
-          </AppText>
-        </Card>
+      <View style={{ gap: layout.sectionGap }}>
+        {/* Focal balance panel */}
+        <MetricPanel
+          variant="focal"
+          label={liability ? 'Outstanding' : 'Balance'}
+          value={
+            <MoneyText
+              amount={balanceAmount}
+              variant="display"
+              tone="neutral"
+              style={{ color: d.color.onFocal }}
+            />
+          }
+          qualifier={activitySummary}
+        />
 
         {/* Credit card panel */}
         {card ? (
-          <Card>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <AppText variant="label" tone="muted">
-                CREDIT CARD
+          <>
+            <Card style={{ gap: d.space.block }}>
+              <AppText variant="section" style={{ color: d.color.ink }}>
+                Credit card
               </AppText>
-              <Ionicons name="card-outline" size={16} color={theme.colors.muted} />
-            </View>
-            <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.md }}>
-              <Row justify="space-between">
-                <View>
-                  <AppText variant="caption" tone="muted">
+
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'flex-start',
+                  justifyContent: 'space-between',
+                  gap: d.space.item,
+                  flexWrap: 'wrap',
+                }}>
+                <View style={{ gap: d.space.micro, flexShrink: 1 }}>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                    Outstanding
+                  </AppText>
+                  <MoneyText amount={card.outstanding} variant="metric" tone="neutral" />
+                </View>
+                <View style={{ gap: d.space.micro, alignItems: 'flex-end', flexShrink: 1 }}>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                     Available credit
                   </AppText>
-                  <AppText variant="numericMedium">{card.available === null ? '—' : money.format(card.available)}</AppText>
+                  {card.available === null ? (
+                    <AppText variant="money" style={{ color: d.color.mutedInk }}>
+                      Not set
+                    </AppText>
+                  ) : (
+                    <MoneyText amount={card.available} variant="money" tone="neutral" />
+                  )}
                 </View>
-                <View style={{ alignItems: 'flex-end' }}>
-                  <AppText variant="caption" tone="muted">
-                    Limit
-                  </AppText>
-                  <AppText variant="numericSmall" tone="secondary">
-                    {card.account.creditLimit ? money.format(card.account.creditLimit) : 'not set'}
-                  </AppText>
-                </View>
-              </Row>
-              {card.utilizationPercent !== null ? (
-                <>
-                  <Gauge
-                    progress={card.utilizationPercent}
-                    size={140}
-                    thickness={12}
-                    tone={card.utilizationPercent > 70 ? 'warning' : 'accent'}
-                    label={formatPercent(card.utilizationPercent, 0)}
-                    caption="of limit used"
+              </View>
+
+              {cardUtilisation !== null ? (
+                <View style={{ gap: d.space.tight }}>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: d.space.related,
+                      flexWrap: 'wrap',
+                    }}>
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      Utilisation
+                    </AppText>
+                    <AppText variant="meta" style={{ color: utilisationColor }}>
+                      {money.percent(cardUtilisation, 1)} of limit used
+                    </AppText>
+                  </View>
+                  <ProgressBar
+                    progress={money.hidden ? 0 : cardUtilisation}
+                    color={utilisationColor}
                   />
-                  <AppText variant="caption" tone="muted">
-                    {money.format(card.outstanding)} outstanding · {money.format(card.available ?? 0)} available
-                  </AppText>
-                </>
+                </View>
               ) : (
-                <AppText variant="caption" tone="muted">
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                   Set a credit limit in the account editor to see available credit and utilisation.
                 </AppText>
               )}
-              <View style={{ gap: 2 }}>
+
+              <View>
                 <KeyValueRow
                   label="Statement date"
-                  value={card.statementDate ? formatDayMonth(card.statementDate) : 'not set'}
+                  value={card.statementDate ? formatDayMonth(card.statementDate) : 'Not set'}
                 />
-                <KeyValueRow label="Payment due" value={card.dueDate ? formatDayMonth(card.dueDate) : 'not set'} />
+                <KeyValueRow label="Payment due" value={card.dueDate ? formatDayMonth(card.dueDate) : 'Not set'} />
+                <KeyValueRow
+                  label="Limit"
+                  value={
+                    cardLimit ? (
+                      <MoneyText amount={cardLimit} variant="money" tone="neutral" />
+                    ) : (
+                      'Not set'
+                    )
+                  }
+                />
                 {card.minimumPayment ? (
-                  <KeyValueRow label="Minimum payment" value={money.format(card.minimumPayment)} />
+                  <KeyValueRow
+                    label="Minimum payment"
+                    value={<MoneyText amount={card.minimumPayment} variant="money" tone="neutral" />}
+                  />
                 ) : null}
-                <KeyValueRow label="This cycle spend" value={money.format(card.currentCycleSpend)} />
-                <KeyValueRow label="Previous cycle" value={money.format(card.previousCycleSpend)} />
+                <KeyValueRow
+                  label="This cycle spend"
+                  value={<MoneyText amount={card.currentCycleSpend} variant="money" tone="neutral" showSign={false} />}
+                />
+                <KeyValueRow
+                  label="Previous cycle spend"
+                  value={<MoneyText amount={card.previousCycleSpend} variant="money" tone="neutral" showSign={false} />}
+                />
               </View>
-              <InfoBanner
-                message="Card payments are recorded as transfers, so settling this bill never counts as a second expense."
-              />
+
               {(card.outstanding ?? 0) > 0 ? (
-                <Row gap="sm">
-                  <Button
-                    label="Pay full"
-                    size="sm"
-                    style={{ flex: 1 }}
-                    onPress={() =>
-                      router.push(
-                        `/transaction/new?type=transfer&to=${account.id}&amount=${((card.outstanding ?? 0) / 100).toFixed(2).replace(/\.00$/, '')}` as never,
-                      )
-                    }
-                  />
-                  <Button
-                    label="Pay minimum"
-                    size="sm"
-                    variant="secondary"
-                    style={{ flex: 1 }}
-                    disabled={(card.minimumPayment ?? 0) <= 0}
-                    onPress={() =>
-                      router.push(
-                        `/transaction/new?type=transfer&to=${account.id}&amount=${((card.minimumPayment ?? 0) / 100).toFixed(2).replace(/\.00$/, '')}` as never,
-                      )
-                    }
-                  />
-                </Row>
+                <View style={{ gap: d.space.tight }}>
+                  <View style={{ flexDirection: 'row', gap: d.space.related }}>
+                    <Button
+                      label="Pay full"
+                      style={{ flex: 1 }}
+                      onPress={() =>
+                        router.push(
+                          `/transaction/new?type=transfer&to=${account.id}&amount=${((card.outstanding ?? 0) / 100).toFixed(2).replace(/\.00$/, '')}` as never,
+                        )
+                      }
+                    />
+                    <Button
+                      label="Pay minimum"
+                      variant="secondary"
+                      style={{ flex: 1 }}
+                      disabled={(card.minimumPayment ?? 0) <= 0}
+                      onPress={() =>
+                        router.push(
+                          `/transaction/new?type=transfer&to=${account.id}&amount=${((card.minimumPayment ?? 0) / 100).toFixed(2).replace(/\.00$/, '')}` as never,
+                        )
+                      }
+                    />
+                  </View>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                    Full {money.format(card.outstanding)}
+                    {card.minimumPayment ? ` · Minimum ${money.format(card.minimumPayment)}` : ''}
+                  </AppText>
+                </View>
               ) : null}
-            </View>
-          </Card>
+            </Card>
+            <InfoBanner message="Card payments are recorded as transfers, so settling this bill never counts as a second expense." />
+          </>
         ) : null}
 
         {/* Investment panel */}
         {investment ? (
-          <Card>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <AppText variant="label" tone="muted">
-                {investmentTypeLabel(investment.investmentType).toUpperCase()}
-              </AppText>
-              <Ionicons name="trending-up-outline" size={16} color={theme.colors.muted} />
-            </View>
-            <View style={{ marginTop: theme.spacing.md, gap: theme.spacing.sm }}>
-              <Row justify="space-between">
-                <View>
-                  <AppText variant="caption" tone="muted">
-                    Current value
-                  </AppText>
-                  <AppText variant="numericMedium">{money.format(investment.value)}</AppText>
-                </View>
-                <View style={{ alignItems: 'flex-end' }}>
-                  <AppText variant="caption" tone="muted">
-                    Gain
-                  </AppText>
-                  <MoneyText
-                    amount={investment.gain}
-                    variant="numericSmall"
-                    tone="positive-negative"
-                    showSign
-                  />
-                  {investment.gainPercent !== null ? (
-                    <AppText variant="caption" tone={investment.gain >= 0 ? 'positive' : 'negative'}>
-                      {investment.gainPercent >= 0 ? '+' : '−'}
-                      {formatPercent(Math.abs(investment.gainPercent), 1)}
-                    </AppText>
-                  ) : null}
-                </View>
-              </Row>
-              <KeyValueRow label="Invested" value={money.format(investment.invested)} />
-              <KeyValueRow label="Last valuation" value={investment.lastValuationDate ? formatDayMonth(new Date(investment.lastValuationDate)) : '—'} />
-              <Button
-                label="Update value"
-                variant="secondary"
-                size="sm"
-                onPress={() => setEditorOpen(true)}
-              />
-            </View>
-          </Card>
-        ) : null}
-
-        {/* Balance history */}
-        {trend.length > 1 ? (
-          <Card>
-            <AppText variant="label" tone="muted" style={{ marginBottom: theme.spacing.md }}>
-              BALANCE HISTORY
+          <Card style={{ gap: d.space.block }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              {investmentTypeLabel(investment.investmentType)}
             </AppText>
-            <View style={{ marginHorizontal: -8 }}>
-              <LineChart
-                points={trend.map((point) => ({ key: point.key, label: point.label, fullLabel: point.fullLabel, value: point.value }))}
-                height={150}
-                showArea
-                baseline="auto"
+
+            <View style={{ gap: d.space.micro }}>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Current value
+              </AppText>
+              <MoneyText amount={investment.value} variant="metric" tone="neutral" showSign={false} />
+            </View>
+
+            <View>
+              <KeyValueRow
+                label={money.hidden ? 'Change' : investment.gain >= 0 ? 'Gain' : 'Loss'}
+                value={
+                  <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: d.space.related }}>
+                    <MoneyText amount={investment.gain} variant="money" tone="positive-negative" showSign />
+                    {investment.gainPercent !== null && !money.hidden ? (
+                      <AppText
+                        variant="meta"
+                        style={{ color: investment.gain >= 0 ? d.color.income : d.color.expense }}>
+                        {`${investment.gain >= 0 ? '+' : '−'}${money.percent(Math.abs(investment.gainPercent), 1)}`}
+                      </AppText>
+                    ) : null}
+                  </View>
+                }
+              />
+              <KeyValueRow
+                label="Invested"
+                value={<MoneyText amount={investment.invested} variant="money" tone="neutral" showSign={false} />}
+              />
+              <KeyValueRow
+                label="Last valuation"
+                value={
+                  investment.lastValuationDate
+                    ? formatDayMonth(new Date(investment.lastValuationDate))
+                    : 'Not valued yet'
+                }
               />
             </View>
+
+            <Button
+              label="Update value"
+              variant="secondary"
+              onPress={() => setEditorOpen(true)}
+              style={{ alignSelf: 'flex-start' }}
+            />
           </Card>
         ) : null}
 
-        {/* Period flows */}
-        <Card>
-          <AppText variant="label" tone="muted">
-            {formatMonthYear(range.start).toUpperCase()}
+        {/* Balance history chart */}
+        {trend.length > 1 ? (
+          <Card style={{ gap: d.space.block }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Balance history
+            </AppText>
+            <PrivacyBoundary
+              label="Balance history hidden while amounts are hidden"
+              fallback={
+                <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                  Balance history is hidden while amounts are hidden.
+                </AppText>
+              }>
+              <View style={{ marginHorizontal: -d.space.related }}>
+                <LineChart
+                  points={trend.map((point) => ({
+                    key: point.key,
+                    label: point.label,
+                    fullLabel: point.fullLabel,
+                    value: point.value,
+                  }))}
+                  height={layout.wide ? d.size.chartHeightWide : d.size.chartHeightPhone}
+                  showArea
+                  baseline="auto"
+                />
+              </View>
+            </PrivacyBoundary>
+          </Card>
+        ) : null}
+
+        {/* Period flows — plain rows, no enclosing panel */}
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            {formatMonthYear(range.start)}
           </AppText>
-          <View style={{ marginTop: theme.spacing.sm }}>
-            <KeyValueRow label="Money in" value={<MoneyText amount={current.totals.income} variant="numericBody" tone="positive" />} />
-            <KeyValueRow label="Money out" value={<MoneyText amount={-current.totals.netExpense} variant="numericBody" tone="negative" />} />
+          <View>
+            <KeyValueRow
+              label="Money in"
+              value={<MoneyText amount={current.totals.income} variant="money" tone="positive" />}
+            />
+            <KeyValueRow
+              label="Money out"
+              value={<MoneyText amount={-current.totals.netExpense} variant="money" tone="negative" />}
+            />
             <KeyValueRow
               label="Transfers"
-              value={<MoneyText amount={-current.totals.transfers} variant="numericBody" tone="muted" absolute />}
+              value={<MoneyText amount={-current.totals.transfers} variant="money" tone="muted" absolute />}
             />
             <KeyValueRow label="Transactions" value={String(current.totals.transactionCount)} />
           </View>
           {prior.totals.transactionCount > 0 ? (
-            <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               Last month: {money.format(prior.totals.netExpense)} spent
             </AppText>
           ) : null}
-        </Card>
+        </View>
 
-        {/* Recent transactions */}
+        {/* Recent transactions — plain ledger rows */}
         <View>
-          <Row justify="space-between" style={{ marginBottom: theme.spacing.sm }}>
-            <AppText variant="label" tone="muted">
-              RECENT
-            </AppText>
-            <Pressable
-              onPress={() => router.push('/transactions')}
-              hitSlop={8}>
-              <AppText variant="captionMedium" tone="accent">
-                See all
-              </AppText>
-            </Pressable>
-          </Row>
+          <SectionHeader title="Recent transactions" actionLabel="See all" onAction={() => router.push('/transactions')} />
           {recent.length === 0 ? (
             <EmptyState
-              icon="receipt-outline"
+              compact
               title="No transactions yet"
               message="Add a transaction to see activity for this account."
               actionLabel="Add transaction"
               onAction={() => router.push(`/transaction/new?type=expense` as never)}
             />
           ) : (
-            <View
-              style={{
-                backgroundColor: theme.colors.surface,
-                borderRadius: theme.radius.lg,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                overflow: 'hidden',
-              }}>
+            <View>
               {recent.map((row, index) => (
-                <Pressable
-                  key={row.id}
-                  onPress={() => router.push(`/transaction/${row.id}` as never)}
-                  android_ripple={{ color: theme.colors.ripple }}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: theme.spacing.md,
-                    paddingHorizontal: theme.spacing.lg,
-                    paddingVertical: theme.spacing.md,
-                    borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  }}>
-                  <View
-                    style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: theme.radius.md,
-                      backgroundColor: `${row.categoryColor ?? theme.colors.muted}22`,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}>
-                    <Ionicons name={(row.categoryIcon as IconName) ?? 'pricetag-outline'} size={16} color={row.categoryColor ?? theme.colors.muted} />
-                  </View>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <AppText variant="bodySmall" numberOfLines={1}>
-                      {row.merchant || row.description || row.categoryName || 'Transaction'}
-                    </AppText>
-                    <AppText variant="caption" tone="muted" numberOfLines={1}>
-                      {formatDayMonth(new Date(row.date))}
-                      {row.categoryName ? ` · ${row.categoryName}` : ''}
-                      {row.isTransfer ? ' · transfer' : ''}
-                    </AppText>
-                  </View>
-                  <MoneyText amount={row.amount} variant="numericCaption" tone={row.isTransfer ? 'neutral' : 'auto'} />
-                </Pressable>
+                <React.Fragment key={row.id}>
+                  {index > 0 ? <Divider inset={d.size.ledgerIcon + d.size.ledgerRowGap} /> : null}
+                  <LedgerRow
+                    title={row.merchant || row.description || row.categoryName || 'Transaction'}
+                    subtitle={`${formatDayMonth(new Date(row.date))}${row.categoryName ? ` · ${row.categoryName}` : ''}${
+                      row.isTransfer ? ' · transfer' : ''
+                    }`}
+                    amountMinor={row.amount}
+                    amountTone={row.isTransfer ? 'neutral' : 'auto'}
+                    showSign
+                    icon={(row.categoryIcon as IconName) ?? 'pricetag-outline'}
+                    iconColor={row.categoryColor ?? d.color.mutedInk}
+                    onPress={() => router.push(`/transaction/${row.id}` as never)}
+                  />
+                </React.Fragment>
               ))}
             </View>
           )}
         </View>
 
         {/* Actions */}
-        <View style={{ gap: theme.spacing.sm }}>
+        <View style={{ gap: d.space.related }}>
           <Button
             label="Reconcile balance"
             variant="secondary"
@@ -372,7 +422,12 @@ export default function AccountDetailScreen() {
             fullWidth
             onPress={() => router.push(`/adjust?accountId=${account.id}` as never)}
           />
-          <Button label={account.isArchived ? 'Restore account' : 'Archive account'} variant="ghost" fullWidth onPress={archive} />
+          <Button
+            label={account.isArchived ? 'Restore account' : 'Archive account'}
+            variant="ghost"
+            fullWidth
+            onPress={archive}
+          />
         </View>
       </View>
 

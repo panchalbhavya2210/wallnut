@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { ListGroup, Row, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
+import { ListGroup, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
-import { Button, SettingSwitch } from '@/components/ui/controls';
+import { Button, LinkRow, SettingSwitch } from '@/components/ui/controls';
 import { InfoBanner } from '@/components/ui/feedback';
 import { BottomSheet, PickerSheet } from '@/components/ui/sheets';
 import { PinPad } from '@/security/PinPad';
@@ -22,6 +23,13 @@ const LOCK_TIMEOUT_OPTIONS = [
   { id: '15', label: 'After 15 minutes' },
 ];
 
+const NEVER_DONE = [
+  'No bank logins or account credentials',
+  'No cloud sync or remote backup',
+  'No transaction data in logs or crash reports',
+  'No third-party analytics or advertising SDKs',
+];
+
 function timeoutLabel(minutes: number): string {
   if (minutes <= 0) return 'Immediately';
   if (minutes === 1) return 'After 1 minute';
@@ -29,12 +37,15 @@ function timeoutLabel(minutes: number): string {
 }
 
 /**
- * Security & privacy. App lock is real here: enabling it requires a 4-digit
- * PIN (the fallback), biometrics can be layered on top on devices that support
- * them, and the auto-lock timeout is enforced by the root layout.
+ * Security & privacy — Preferences template (DESIGN.md §06/§08). App lock is
+ * real here: enabling it requires a 4-digit PIN (the fallback), biometrics can
+ * be layered on top on devices that support them, and the auto-lock timeout is
+ * enforced by the root layout.
  */
 export default function SecuritySettings() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const security = useSettingsStore((state) => state.security);
   const update = useSettingsStore((state) => state.update);
   const lock = useLockStore((state) => state.lock);
@@ -106,7 +117,7 @@ export default function SecuritySettings() {
     <ScrollScreen>
       <ScreenHeader title="Security & privacy" />
 
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: layout.sectionGap }}>
         <InfoBanner
           icon="shield-checkmark-outline"
           tone="accent"
@@ -133,103 +144,78 @@ export default function SecuritySettings() {
               }
             }}
           />
+          {security.appLock && biometricsSwitchVisible ? (
+            <SettingSwitch
+              title="Unlock with biometrics"
+              subtitle={`Uses ${hardware?.types.join(' or ') || 'device biometrics'} · PIN always works as fallback`}
+              value={security.biometrics}
+              onValueChange={enableBiometrics}
+            />
+          ) : null}
+          {security.appLock ? <LinkRow title="Change PIN" onPress={() => setPinSheet('change')} /> : null}
           {security.appLock ? (
-            <>
-              {biometricsSwitchVisible ? (
-                <SettingSwitch
-                  title="Unlock with biometrics"
-                  subtitle={`Uses ${hardware?.types.join(' or ') || 'device biometrics'} · PIN always works as fallback`}
-                  value={security.biometrics}
-                  onValueChange={enableBiometrics}
-                />
-              ) : null}
-              <Pressable
-                onPress={() => setPinSheet('change')}
-                android_ripple={{ color: theme.colors.ripple }}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: theme.spacing.lg,
-                  borderTopWidth: StyleSheet.hairlineWidth,
-                  borderTopColor: theme.colors.border,
-                }}>
-                <AppText variant="bodyMedium">Change PIN</AppText>
-                <Ionicons name="chevron-forward" size={16} color={theme.colors.muted} />
-              </Pressable>
-              <Pressable
-                onPress={() => setTimeoutSheet(true)}
-                android_ripple={{ color: theme.colors.ripple }}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: theme.spacing.lg,
-                  borderTopWidth: StyleSheet.hairlineWidth,
-                  borderTopColor: theme.colors.border,
-                }}>
-                <View>
-                  <AppText variant="bodyMedium">Lock after leaving the app</AppText>
-                  <AppText variant="caption" tone="muted">
-                    {timeoutLabel(security.lockAfterMinutes)}
-                  </AppText>
-                </View>
-                <Ionicons name="chevron-forward" size={16} color={theme.colors.muted} />
-              </Pressable>
-              <View style={{ padding: theme.spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }}>
-                <Button
-                  label="Lock now"
-                  variant="secondary"
-                  icon="lock-closed-outline"
-                  onPress={() => {
-                    lock();
-                    toast.show('Locked');
-                  }}
-                />
-              </View>
-            </>
+            <LinkRow
+              title="Lock after leaving the app"
+              subtitle={timeoutLabel(security.lockAfterMinutes)}
+              onPress={() => setTimeoutSheet(true)}
+            />
+          ) : null}
+          {security.appLock ? (
+            <View style={{ paddingVertical: d.space.item }}>
+              <Button
+                label="Lock now"
+                variant="secondary"
+                icon="lock-closed-outline"
+                onPress={() => {
+                  lock();
+                  toast.show('Locked');
+                }}
+                style={{ alignSelf: 'flex-start' }}
+              />
+            </View>
           ) : null}
         </ListGroup>
 
         <ListGroup title="Privacy mode">
           <SettingSwitch
             title="Hide all amounts"
-            subtitle="Blur every figure to ₹•••• — the eye toggle on Home flips it quickly"
+            subtitle="Replace every amount with •••• — the eye toggle on Home flips it quickly"
             value={security.hideAmounts}
             onValueChange={(value) => update('security', { hideAmounts: value })}
           />
         </ListGroup>
 
         <ListGroup title="What Wallnut never does">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            {[
-              'No bank logins or account credentials',
-              'No cloud sync or remote backup',
-              'No transaction data in logs or crash reports',
-              'No third-party analytics or advertising SDKs',
-            ].map((line) => (
-              <Row key={line} gap="sm">
-                <Ionicons name="close-circle-outline" size={15} color={theme.colors.muted} />
-                <AppText variant="bodySmall" tone="secondary" style={{ flex: 1 }}>
+          <View style={{ paddingVertical: d.space.item, gap: d.space.item }}>
+            {NEVER_DONE.map((line) => (
+              <View key={line} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: d.space.related }}>
+                <Ionicons
+                  name="close-circle-outline"
+                  size={d.size.iconRow}
+                  color={d.color.mutedInk}
+                  accessible={false}
+                  style={{ marginTop: 1 }}
+                />
+                <AppText variant="body" style={{ color: d.color.mutedInk, flex: 1 }}>
                   {line}
                 </AppText>
-              </Row>
+              </View>
             ))}
           </View>
         </ListGroup>
 
         <ListGroup title="Device storage">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.sm }}>
-            <AppText variant="caption" tone="muted">
-              The database file and any receipts you attach are stored in the app's private storage. Uninstalling the app removes
-              them; export a backup first if you want a copy.
+          <View style={{ paddingVertical: d.space.item }}>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              The database file and any receipts you attach are stored in the app's private storage. Uninstalling the app
+              removes them; export a backup first if you want a copy.
             </AppText>
-            <Pressable onPress={() => router.push('/data')} hitSlop={8}>
-              <AppText variant="captionMedium" tone="accent">
-                Go to backup & export →
-              </AppText>
-            </Pressable>
           </View>
+          <LinkRow
+            title="Backup & export"
+            subtitle="Open import, export and restore"
+            onPress={() => router.push('/data')}
+          />
         </ListGroup>
       </View>
 
@@ -275,6 +261,7 @@ function PinSetupSheet({
   onSaved: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const update = useSettingsStore((state) => state.update);
   const [step, setStep] = useState<'current' | 'enter' | 'confirm'>('enter');
   const [pin, setPin] = useState('');
@@ -353,30 +340,36 @@ function PinSetupSheet({
 
   return (
     <BottomSheet visible={mode !== 'none'} onClose={onClose} title={title}>
-      <View style={{ alignItems: 'center', gap: theme.spacing.md, paddingBottom: theme.spacing.md }}>
-        <AppText variant="caption" tone="muted" style={{ textAlign: 'center' }}>
+      <View style={{ alignItems: 'center', gap: d.space.block, paddingBottom: d.space.block }}>
+        <AppText variant="body" style={{ color: d.color.mutedInk, textAlign: 'center' }}>
           {step === 'enter'
             ? 'The PIN is stored as a salted hash on this device — it is never written anywhere else.'
             : step === 'confirm'
               ? 'Enter the same PIN once more.'
               : 'Verify it is you before changing the PIN.'}
         </AppText>
-        <View style={{ flexDirection: 'row', gap: theme.spacing.md }}>
-          {Array.from({ length: PIN_LENGTH }).map((_, index) => (
-            <View
-              key={index}
-              style={{
-                width: 13,
-                height: 13,
-                borderRadius: 7,
-                borderWidth: StyleSheet.hairlineWidth * 2,
-                borderColor: index < pin.length ? theme.colors.accent.base : theme.colors.borderStrong,
-                backgroundColor: index < pin.length ? theme.colors.accent.base : 'transparent',
-              }}
-            />
-          ))}
+        <View style={{ flexDirection: 'row', gap: d.space.item }}>
+          {Array.from({ length: PIN_LENGTH }).map((_, index) => {
+            const filled = index < pin.length;
+            return (
+              <View
+                key={index}
+                style={{
+                  width: 12,
+                  height: 12,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: filled ? d.color.primary : d.color.outline,
+                  backgroundColor: filled ? d.color.primary : 'transparent',
+                }}
+              />
+            );
+          })}
         </View>
-        <AppText variant="caption" tone={error ? 'negative' : 'muted'} style={{ minHeight: 16 }}>
+        <AppText
+          variant="meta"
+          style={{ color: error ? d.color.expense : d.color.mutedInk, minHeight: d.space.roomy, textAlign: 'center' }}
+          accessibilityLiveRegion={error ? 'polite' : undefined}>
           {error || ' '}
         </AppText>
         <PinPad onDigit={handleDigit} onBackspace={() => setPin((current) => current.slice(0, -1))} disabled={busy} />

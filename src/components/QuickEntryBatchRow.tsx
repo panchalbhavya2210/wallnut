@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useTheme } from '@/theme/theme';
@@ -13,9 +13,11 @@ import { formatDayLabel, fromISODate, toISODate } from '@/utils/date';
 import type { IconName } from './ui/layout';
 
 /**
- * One row of the bulk quick-entry verification screen. Everything the user may
- * need to fix before saving is one tap away: the title renames, the amount is
- * editable in place, and the chips open the category, date and account sheets.
+ * One row of the bulk quick-entry verification screen (DESIGN.md §08 AI Quick
+ * Entry: readable rows with amount, account and type; distinguish proposed,
+ * saved and failed rows). Everything the user may need to fix before saving is
+ * one tap away: the title renames, the amount is editable in place, and the
+ * chips open the category, date and account sheets.
  */
 
 export type BatchEditField = 'name' | 'amount' | 'category' | 'date' | 'account' | 'toAccount';
@@ -35,6 +37,7 @@ export function BatchRow({
   onDelete: (itemId: string) => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const { command, resolved } = item.analysis;
   const amountMinor = commandAmountMinor(command);
@@ -49,8 +52,8 @@ export function BatchRow({
     (resolved.category?.icon as IconName | undefined) ??
     (isTransfer ? 'swap-horizontal-outline' : isIncome ? 'arrow-down-circle-outline' : 'arrow-up-circle-outline');
   const iconColor =
-    resolved.category?.color ?? (isTransfer ? theme.colors.accent.base : isIncome ? theme.colors.positive : theme.colors.negative);
-  const amountColor = isTransfer ? theme.colors.textSecondary : isIncome ? theme.colors.positive : theme.colors.negative;
+    resolved.category?.color ?? (isTransfer ? d.color.primary : isIncome ? d.color.income : d.color.expense);
+  const amountColor = isTransfer ? d.color.mutedInk : isIncome ? d.color.income : d.color.expense;
 
   const dateISO = command.date ?? toISODate(new Date());
   const parsedDate = fromISODate(dateISO);
@@ -59,25 +62,23 @@ export function BatchRow({
   return (
     <View
       style={{
-        backgroundColor: theme.m3.color.surfaceContainerLow,
-        borderRadius: theme.m3.shape.large,
-        borderWidth: issue ? 1 : 0,
-        borderColor: issue ? theme.m3.color.warning : 'transparent',
-        padding: theme.spacing.md,
-        gap: theme.spacing.sm,
+        backgroundColor: issue ? d.color.warningSoft : d.color.surface,
+        borderRadius: d.shape.panel,
+        padding: d.space.block,
+        gap: d.space.related,
       }}>
       {/* Title + amount */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.size.ledgerRowGap }}>
         <View
           style={{
-            width: 40,
-            height: 40,
-            borderRadius: theme.m3.shape.full,
+            width: d.size.ledgerIcon,
+            height: d.size.ledgerIcon,
+            borderRadius: d.shape.categoryTile,
             backgroundColor: `${iconColor}1F`,
             alignItems: 'center',
             justifyContent: 'center',
           }}>
-          <Ionicons name={icon} size={20} color={iconColor} />
+          <Ionicons name={icon} size={d.size.iconRow} color={iconColor} accessible={false} />
         </View>
 
         <Pressable
@@ -85,30 +86,28 @@ export function BatchRow({
           onPress={() => onEdit(item.id, 'name')}
           accessibilityRole={isTransfer ? undefined : 'button'}
           accessibilityLabel={isTransfer ? undefined : `Rename ${title}`}
-          hitSlop={4}
-          style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-          <AppText variant="bodyMedium" numberOfLines={1} style={{ flexShrink: 1 }}>
+          style={{ flex: 1, minWidth: 0, minHeight: d.size.touchTarget, flexDirection: 'row', alignItems: 'center', gap: d.space.tight }}>
+          <AppText variant="row" numberOfLines={1} style={{ flexShrink: 1, color: d.color.ink }}>
             {title}
           </AppText>
-          {!isTransfer ? <Ionicons name="chevron-down" size={13} color={theme.colors.muted} /> : null}
+          {!isTransfer ? <Ionicons name="chevron-down" size={d.size.iconInline} color={d.color.mutedInk} accessible={false} /> : null}
         </Pressable>
 
         <Pressable
           disabled={disabled}
           onPress={() => onEdit(item.id, 'amount')}
           accessibilityRole="button"
-          accessibilityLabel="Edit amount"
-          hitSlop={6}
-          style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-          <AppText variant="numericSmall" style={{ color: amountMinor !== null ? amountColor : theme.colors.muted }}>
+          accessibilityLabel={amountMinor !== null ? `Amount ${money.format(amountMinor)}. Edit amount` : 'Set amount'}
+          style={{ minHeight: d.size.touchTarget, flexDirection: 'row', alignItems: 'center', gap: d.space.tight }}>
+          <AppText variant="money" style={{ color: amountMinor !== null ? amountColor : d.color.mutedInk }}>
             {amountMinor !== null ? money.format(amountMinor) : 'Set amount'}
           </AppText>
-          <Ionicons name="pencil" size={11} color={theme.colors.muted} />
+          <Ionicons name="pencil-outline" size={d.size.iconInline} color={d.color.mutedInk} accessible={false} />
         </Pressable>
       </View>
 
       {/* Editable chips */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.spacing.sm }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: d.size.chipGap }}>
         {!isTransfer ? (
           <Chip
             size="sm"
@@ -154,8 +153,7 @@ export function BatchRow({
         <View style={{ flex: 1 }} />
         <IconButton
           icon="trash-outline"
-          size={32}
-          color={theme.colors.muted}
+          color={d.color.mutedInk}
           onPress={() => onDelete(item.id)}
           accessibilityLabel="Remove this row"
           disabled={disabled}
@@ -163,9 +161,9 @@ export function BatchRow({
       </View>
 
       {issue ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Ionicons name="alert-circle-outline" size={13} color={theme.colors.warning} />
-          <AppText variant="caption" style={{ color: theme.colors.warning, flex: 1 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }} accessibilityRole="alert">
+          <Ionicons name="alert-circle-outline" size={d.size.iconInline} color={d.color.warning} accessible={false} />
+          <AppText variant="meta" style={{ color: d.color.warning, flex: 1 }}>
             {issue}
           </AppText>
         </View>

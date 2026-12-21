@@ -1,15 +1,26 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BackHandler,
+  FlatList,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { Screen, IconName } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { Button, Chip, IconButton, M3Switch, SegmentedControl } from '@/components/ui/controls';
+import { Button, Chip, IconButton, SettingSwitch, SegmentedControl } from '@/components/ui/controls';
+import { LedgerRow, StatusLabel } from '@/components/ui/primitives';
 import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
-import { AppHeader, RoundIconButton } from '@/components/AppHeader';
-import { GradientBlobs } from '@/components/ui/backdrop';
+import { AppHeader, TopTabs } from '@/components/AppHeader';
 import { BottomSheet, DatePickerSheet, PickerSheet } from '@/components/ui/sheets';
 import { SwipeableRow } from '@/components/ui/SwipeableRow';
 import { confirm } from '@/components/ui/confirm';
@@ -25,6 +36,7 @@ import {
   bulkDeleteTransactions,
   bulkUpdateAccount,
   bulkUpdateCategory,
+  countTransactions,
   deleteTransaction,
   getDailyTransactionTotals,
   listTransactions,
@@ -43,6 +55,7 @@ import {
   rowTimeLabel,
   type RecordsGrouping,
 } from '@/utils/records';
+import { BOTTOM_NAV_HEIGHT } from '@/utils/routes';
 
 /**
  * Transactions — the statement view: period control with a running total, day
@@ -68,6 +81,8 @@ const CAPTURE_SOURCE_LABELS: Record<string, string> = {
 
 export default function TransactionsScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
   const now = useNow();
   const params = useLocalSearchParams<{
@@ -109,6 +124,16 @@ export default function TransactionsScreen() {
   }));
   const [page, setPage] = useState(1);
   const [searchOpen, setSearchOpen] = useState(params.search === '1');
+
+  // Android back exits search before popping the route (§06 back layering).
+  useEffect(() => {
+    if (!searchOpen || Platform.OS !== 'android') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setSearchOpen(false);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [searchOpen]);
 
   // Drill-downs from Insights/category/merchant detail arrive as route params.
   // Apply them once per distinct route scope, so clearing the filter afterwards
@@ -227,6 +252,18 @@ export default function TransactionsScreen() {
 
   const activeFilterCount = countActiveFilters(filters);
 
+  // Live match count for the filter sheet's Apply action (same scope as the list).
+  const previewFilters = useCallback(
+    (draft: TransactionFilters): TransactionFilters => ({
+      ...tabFilters,
+      ...draft,
+      from: draft.from || toISODate(range.start),
+      to: draft.to || toISODate(range.end),
+      search: debouncedSearch || undefined,
+    }),
+    [tabFilters, range.start, range.end, debouncedSearch],
+  );
+
   const handleDelete = async (item: TransactionListItem) => {
     if (confirmDeletion) {
       const ok = await confirm({
@@ -256,7 +293,6 @@ export default function TransactionsScreen() {
 
   return (
     <Screen>
-      <GradientBlobs />
       {/* Header */}
       {selectionMode ? (
         <View
@@ -264,8 +300,8 @@ export default function TransactionsScreen() {
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
-            paddingTop: theme.spacing.md,
-            paddingBottom: theme.spacing.md,
+            paddingTop: d.space.item,
+            paddingBottom: d.space.item,
           }}>
           <AppText variant="title">{selectedIds.length} selected</AppText>
           <IconButton icon="close" onPress={clearSelection} accessibilityLabel="Exit selection" />
@@ -279,54 +315,68 @@ export default function TransactionsScreen() {
         />
       )}
 
-      {/* Period + running total */}
+      {/* Period + grouped net result on one line when possible */}
       {!selectionMode ? (
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            paddingBottom: theme.spacing.md,
-          }}>
-          <View style={{ gap: 3 }}>
+        <View style={{ paddingBottom: d.space.item, gap: d.space.tight }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: d.space.related,
+            }}>
             <PeriodPill
               value={customRange ? 'custom' : period}
               monthStartDay={monthStartDay}
               onRequestOpen={() => setShowPeriod(true)}
             />
-            {customRange ? (
-              <AppText variant="caption" tone="muted" style={{ fontSize: 11 }}>
-                {filters.from ?? '…'} → {filters.to ?? '…'}
-              </AppText>
-            ) : null}
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-            <View style={{ alignItems: 'flex-end' }}>
-              <AppText variant="caption" tone="muted" style={{ fontSize: 11 }}>
-                {customRange ? 'Total in range' : 'Total'}
-              </AppText>
-              {summary.data ? (
-                <MoneyText
-                  amount={summary.data.total}
-                  variant="numericSmall"
-                  tone={
-                    transfersInTotal
-                      ? 'neutral'
-                      : summary.data.total < 0
-                        ? 'negative'
-                        : summary.data.total > 0
-                          ? 'positive'
-                          : 'muted'
-                  }
-                />
-              ) : (
-                <AppText variant="numericSmall" tone="muted">
-                  —
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, flexShrink: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: d.space.related, flexShrink: 1 }}>
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  {customRange ? 'Total in range' : 'Total'}
                 </AppText>
-              )}
+                {summary.data ? (
+                  <MoneyText
+                    amount={summary.data.total}
+                    variant="money"
+                    tone={
+                      transfersInTotal
+                        ? 'neutral'
+                        : summary.data.total < 0
+                          ? 'negative'
+                          : summary.data.total > 0
+                            ? 'positive'
+                            : 'neutral'
+                    }
+                    showSign={summary.data.total !== 0}
+                  />
+                ) : (
+                  <AppText variant="money" style={{ color: d.color.mutedInk }}>
+                    —
+                  </AppText>
+                )}
+              </View>
+              <Pressable
+                onPress={() => setShowViewOptions(true)}
+                accessibilityRole="button"
+                accessibilityLabel="View options"
+                style={({ pressed }) => ({
+                  width: d.size.touchTarget,
+                  height: d.size.touchTarget,
+                  borderRadius: d.shape.input,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: pressed ? d.color.pressed : 'transparent',
+                })}>
+                <Ionicons name="ellipsis-vertical" size={d.size.iconRow} color={d.color.mutedInk} />
+              </Pressable>
             </View>
-            <RoundIconButton icon="ellipsis-vertical" onPress={() => setShowViewOptions(true)} label="View options" />
           </View>
+          {customRange ? (
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              {filters.from ?? '…'} → {filters.to ?? '…'}
+            </AppText>
+          ) : null}
         </View>
       ) : null}
 
@@ -336,16 +386,17 @@ export default function TransactionsScreen() {
           style={{
             flexDirection: 'row',
             alignItems: 'center',
-            gap: theme.spacing.sm,
-            backgroundColor: theme.colors.surface,
-            borderRadius: theme.radius.full,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
-            paddingHorizontal: theme.spacing.md,
-            height: 40,
-            marginBottom: theme.spacing.sm,
+            gap: d.space.related,
+            backgroundColor: d.color.mutedSurface,
+            borderRadius: d.shape.input,
+            borderWidth: 1,
+            borderColor: d.color.outline,
+            paddingLeft: d.size.fieldHorizontalInset,
+            paddingRight: d.space.tight,
+            minHeight: 52,
+            marginBottom: d.space.item,
           }}>
-          <Ionicons name="search-outline" size={16} color={theme.colors.muted} />
+          <Ionicons name="search-outline" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
           <TextInput
             value={search}
             onChangeText={(value) => {
@@ -353,66 +404,88 @@ export default function TransactionsScreen() {
               setPage(1);
             }}
             placeholder="Search merchant, notes, category, tag…"
-            placeholderTextColor={theme.colors.muted}
+            placeholderTextColor={d.color.mutedInk}
+            accessibilityLabel="Search transactions"
             autoFocus
-            style={{ flex: 1, color: theme.colors.text, fontFamily: theme.typography.body.fontFamily, fontSize: 15, paddingVertical: 0 }}
+            style={{
+              flex: 1,
+              paddingVertical: 0,
+              color: d.color.ink,
+              fontFamily: d.type.body.fontFamily,
+              fontSize: d.type.body.fontSize,
+              lineHeight: d.type.body.lineHeight,
+            }}
           />
           {search ? (
-            <Pressable onPress={() => setSearch('')} hitSlop={8}>
-              <Ionicons name="close-circle" size={16} color={theme.colors.muted} />
+            <Pressable
+              onPress={() => setSearch('')}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              style={{ width: d.size.touchTarget, height: d.size.touchTarget, alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="close-circle" size={d.size.iconRow} color={d.color.mutedInk} />
             </Pressable>
           ) : null}
         </View>
       ) : null}
 
-      {/* Tabs — pill filter row, scrolls so the filter chip never wraps. */}
+      {/* View tabs (underline) + active restriction chips with Clear all */}
       {!selectionMode ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ marginBottom: theme.spacing.sm, flexGrow: 0 }}
-          contentContainerStyle={{ gap: theme.spacing.sm, paddingRight: theme.spacing.lg }}>
-          {([
-            { key: 'all', label: 'All' },
-            { key: 'expenses', label: 'Expenses' },
-            { key: 'income', label: 'Income' },
-            { key: 'transfers', label: 'Transfers' },
-          ] as { key: TabKey; label: string }[]).map((entry) => (
-            <Chip
-              key={entry.key}
-              label={entry.label}
-              selected={tab === entry.key}
-              onPress={() => {
-                setTab(entry.key);
-                setPage(1);
-              }}
-            />
-          ))}
-          {scopeLabel ? (
-            <Chip
-              label={scopeLabel}
-              icon="pricetag-outline"
-              selected
-              onPress={() => {
-                setFilters((current) => ({
-                  ...current,
-                  categoryIds: undefined,
-                  merchantCanonical: undefined,
-                  uncategorisedOnly: undefined,
-                }));
-                setPage(1);
-              }}
-            />
+        <View style={{ marginBottom: d.space.related, gap: d.space.related }}>
+          <TopTabs
+            tabs={[
+              { value: 'all' as TabKey, label: 'All' },
+              { value: 'expenses' as TabKey, label: 'Expenses' },
+              { value: 'income' as TabKey, label: 'Income' },
+              { value: 'transfers' as TabKey, label: 'Transfers' },
+            ]}
+            value={tab}
+            onChange={(next) => {
+              setTab(next);
+              setPage(1);
+            }}
+          />
+          {scopeLabel || activeFilterCount > 0 ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.size.chipGap }}>
+              {scopeLabel ? (
+                <Chip
+                  label={scopeLabel}
+                  icon="pricetag-outline"
+                  selected
+                  onPress={() => {
+                    setFilters((current) => ({
+                      ...current,
+                      categoryIds: undefined,
+                      merchantCanonical: undefined,
+                      uncategorisedOnly: undefined,
+                    }));
+                    setPage(1);
+                  }}
+                />
+              ) : null}
+              {activeFilterCount > 0 ? (
+                <Chip
+                  label={`${activeFilterCount} filter${activeFilterCount === 1 ? '' : 's'}`}
+                  icon="options-outline"
+                  selected
+                  onPress={() => setShowFilters(true)}
+                />
+              ) : null}
+              <Pressable
+                onPress={() => {
+                  setSearch('');
+                  setFilters({});
+                  setPage(1);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Clear all filters"
+                style={{ minHeight: d.size.touchTarget, justifyContent: 'center', paddingHorizontal: d.space.related }}>
+                <AppText variant="action" tone="accent">
+                  Clear all
+                </AppText>
+              </Pressable>
+            </View>
           ) : null}
-          {activeFilterCount > 0 ? (
-            <Chip
-              label={`${activeFilterCount} filter${activeFilterCount === 1 ? '' : 's'}`}
-              icon="options-outline"
-              selected
-              onPress={() => setShowFilters(true)}
-            />
-          ) : null}
-        </ScrollView>
+        </View>
       ) : null}
 
       {/* List */}
@@ -444,33 +517,35 @@ export default function TransactionsScreen() {
           data={groups}
           keyExtractor={(item) => item.key}
           style={{ flex: 1 }}
-          contentContainerStyle={{ paddingBottom: 140 }}
+          contentContainerStyle={{ paddingBottom: BOTTOM_NAV_HEIGHT + d.space.section + 24 }}
           showsVerticalScrollIndicator={false}
           initialNumToRender={8}
           maxToRenderPerBatch={8}
           windowSize={9}
           removeClippedSubviews={Platform.OS === 'android'}
-          refreshControl={<RefreshControl refreshing={false} onRefresh={query.refresh} tintColor={theme.colors.muted} />}
+          refreshControl={<RefreshControl refreshing={false} onRefresh={query.refresh} tintColor={d.color.mutedInk} />}
           onEndReachedThreshold={0.4}
           onEndReached={() => {
             if (hasMore(summary.data?.count, rows.length) && !query.loading) setPage((value) => value + 1);
           }}
           renderItem={({ item: group }) => (
-            <View style={{ marginBottom: theme.spacing.lg }}>
+            <View style={{ marginBottom: d.space.section }}>
               {group.label ? (
                 <View
                   style={{
                     flexDirection: 'row',
-                    justifyContent: 'space-between',
                     alignItems: 'center',
-                    paddingBottom: theme.spacing.sm,
+                    justifyContent: 'space-between',
+                    gap: d.space.related,
+                    minHeight: 40,
+                    paddingBottom: d.space.tight,
                   }}>
-                  <View style={{ gap: 1 }}>
-                    <AppText variant="captionMedium" tone="secondary" style={{ fontSize: 13 }}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <AppText variant="action" style={{ color: d.color.ink }} numberOfLines={1}>
                       {group.label}
                     </AppText>
                     {group.subtitle ? (
-                      <AppText variant="caption" tone="muted" style={{ fontSize: 11 }}>
+                      <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={1}>
                         {group.subtitle}
                       </AppText>
                     ) : null}
@@ -478,56 +553,38 @@ export default function TransactionsScreen() {
                   {resolvedGrouping !== 'day' ? (
                     <MoneyText
                       amount={group.total}
-                      variant="numericCaption"
-                      tone={group.total < 0 ? 'negative' : group.total > 0 ? 'positive' : 'muted'}
+                      variant="money"
+                      tone={group.total < 0 ? 'negative' : group.total > 0 ? 'positive' : 'neutral'}
+                      showSign={group.total !== 0}
                     />
                   ) : null}
                 </View>
               ) : null}
-              <View
-                style={{
-                  backgroundColor: theme.colors.surface,
-                  borderRadius: theme.radius.lg,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.colors.border,
-                  overflow: 'hidden',
-                }}>
-                {group.rows.map((row, index) => (
-                  <View key={row.id}>
-                    {index > 0 ? (
-                      <View
-                        style={{
-                          height: StyleSheet.hairlineWidth,
-                          backgroundColor: theme.colors.border,
-                          marginLeft: theme.spacing.md,
-                        }}
-                      />
-                    ) : null}
-                    <TransactionRow
-                      row={row}
-                      now={now}
-                      showIcon={showIcons}
-                      showDate={resolvedGrouping !== 'day'}
-                      selectionMode={selectionMode}
-                      selected={selectedIds.includes(row.id)}
-                      onPress={() => {
-                        if (selectionMode) toggleSelected(row.id);
-                        else router.push(`/transaction/${row.id}` as never);
-                      }}
-                      onLongPress={() => {
-                        setSelectionMode(true);
-                        toggleSelected(row.id);
-                      }}
-                      onDelete={() => handleDelete(row)}
-                      onEdit={() => router.push(`/transaction/${row.id}?edit=1` as never)}
-                      onReviewed={() => {
-                        void markReviewed([row.id], !row.isReviewed);
-                        toast.show(row.isReviewed ? 'Marked unreviewed' : 'Marked reviewed');
-                      }}
-                    />
-                  </View>
-                ))}
-              </View>
+              {group.rows.map((row) => (
+                <TransactionRow
+                  key={row.id}
+                  row={row}
+                  now={now}
+                  showIcon={showIcons}
+                  showDate={resolvedGrouping !== 'day'}
+                  selectionMode={selectionMode}
+                  selected={selectedIds.includes(row.id)}
+                  onPress={() => {
+                    if (selectionMode) toggleSelected(row.id);
+                    else router.push(`/transaction/${row.id}` as never);
+                  }}
+                  onLongPress={() => {
+                    setSelectionMode(true);
+                    toggleSelected(row.id);
+                  }}
+                  onDelete={() => handleDelete(row)}
+                  onEdit={() => router.push(`/transaction/${row.id}?edit=1` as never)}
+                  onReviewed={() => {
+                    void markReviewed([row.id], !row.isReviewed);
+                    toast.show(row.isReviewed ? 'Marked unreviewed' : 'Marked reviewed');
+                  }}
+                />
+              ))}
             </View>
           )}
         />
@@ -547,6 +604,7 @@ export default function TransactionsScreen() {
           visible
           onClose={() => setShowFilters(false)}
           filters={filters}
+          previewFilters={previewFilters}
           onApply={(next) => {
             setFilters(next);
             setPage(1);
@@ -628,8 +686,9 @@ function TransactionRow({
   onReviewed: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const icon = (row.categoryIcon as IconName) ?? (row.isTransfer ? 'swap-horizontal-outline' : 'pricetag-outline');
-  const color = row.isTransfer ? theme.colors.accent.base : (row.categoryColor ?? theme.colors.muted);
+  const color = row.isTransfer ? d.color.primary : (row.categoryColor ?? d.color.mutedInk);
   const title = row.merchant || row.description || row.categoryName || 'Transaction';
   const note = row.notes && row.notes !== title ? row.notes : null;
   const metaParts = row.isTransfer
@@ -637,10 +696,30 @@ function TransactionRow({
     : [row.categoryName && row.categoryName !== title ? row.categoryName : null, row.accountName];
   if (row.isRecurring) metaParts.push('Recurring');
   if (row.splitCount > 0) metaParts.push(`${row.splitCount} splits`);
-  if (row.captureSource && row.captureSource !== 'manual') metaParts.push(CAPTURE_SOURCE_LABELS[row.captureSource] ?? 'Imported');
-  if (!row.isReviewed) metaParts.push('Needs review');
-  // Day groups are dated by their header, so the row carries the clock time.
-  const trailingMeta = showDate ? rowDateLabel(row.date, now) : rowTimeLabel(row.date);
+  if (note) metaParts.push(`“${note}”`);
+  const timeLabel = showDate ? rowDateLabel(row.date, now) : rowTimeLabel(row.date);
+  const captureLabel = row.captureSource && row.captureSource !== 'manual' ? CAPTURE_SOURCE_LABELS[row.captureSource] ?? 'Imported' : null;
+  const subtitle = [timeLabel, ...metaParts].filter(Boolean).join(' · ');
+
+  const statusNode = !row.isReviewed ? (
+    <Pressable
+      onPress={onReviewed}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel="Mark reviewed">
+      <StatusLabel label="Needs review" tone="warning" />
+    </Pressable>
+  ) : captureLabel ? (
+    <StatusLabel label={captureLabel} tone="neutral" />
+  ) : (
+    <Pressable
+      onPress={onReviewed}
+      hitSlop={10}
+      accessibilityRole="button"
+      accessibilityLabel="Mark unreviewed">
+      <Ionicons name="checkmark-circle" size={16} color={d.color.income} />
+    </Pressable>
+  );
 
   return (
     <SwipeableRow
@@ -648,92 +727,40 @@ function TransactionRow({
       leftAction={{
         icon: 'create-outline',
         label: 'Edit',
-        color: theme.colors.accent.base,
-        background: `${theme.colors.accent.base}22`,
+        color: d.color.primary,
+        background: d.color.focal,
         onTrigger: onEdit,
       }}
-      rightAction={{ icon: 'trash-outline', label: 'Delete', onTrigger: onDelete }}>
-      <Pressable
+      rightAction={{
+        icon: 'trash-outline',
+        label: 'Delete',
+        color: d.color.expense,
+        background: d.color.expenseSoft,
+        onTrigger: onDelete,
+      }}>
+      <LedgerRow
+        leading={
+          selectionMode ? (
+            <Ionicons
+              name={selected ? 'checkmark-circle' : 'ellipse-outline'}
+              size={24}
+              color={selected ? d.color.primary : d.color.mutedInk}
+            />
+          ) : undefined
+        }
+        title={title}
+        subtitle={subtitle}
+        amountMinor={row.amount}
+        amountTone={row.isTransfer ? 'neutral' : 'auto'}
+        showSign
+        status={statusNode}
+        icon={showIcon ? icon : undefined}
+        iconColor={color}
         onPress={onPress}
         onLongPress={onLongPress}
-        delayLongPress={300}
-        style={({ pressed }) => ({
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: theme.spacing.md,
-          paddingVertical: 13,
-          paddingHorizontal: theme.spacing.md,
-          backgroundColor: selected ? `${theme.colors.accent.base}14` : pressed ? theme.colors.pressed : 'transparent',
-        })}>
-        {selectionMode ? (
-          <Ionicons
-            name={selected ? 'checkmark-circle' : 'ellipse-outline'}
-            size={22}
-            color={selected ? theme.colors.accent.base : theme.colors.muted}
-          />
-        ) : null}
-        {showIcon ? (
-          <View style={{ width: 42, height: 42 }}>
-            <View
-              style={{
-                width: 42,
-                height: 42,
-                borderRadius: theme.radius.full,
-                backgroundColor: `${color}26`,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}>
-              <Ionicons name={icon} size={19} color={color} />
-            </View>
-            <Pressable
-              onPress={onReviewed}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={row.isReviewed ? 'Mark unreviewed' : 'Mark reviewed'}
-              style={{
-                position: 'absolute',
-                right: -3,
-                bottom: -3,
-                width: 16,
-                height: 16,
-                borderRadius: 8,
-                backgroundColor: theme.colors.surface,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}>
-              <Ionicons
-                name={row.isReviewed ? 'checkmark-circle' : 'ellipse-outline'}
-                size={15}
-                color={row.isReviewed ? theme.colors.positive : theme.colors.warning}
-              />
-            </Pressable>
-          </View>
-        ) : null}
-        <View style={{ flex: 1, gap: 2 }}>
-          <AppText variant="bodyMedium" numberOfLines={1}>
-            {title}
-          </AppText>
-          <AppText variant="caption" tone="muted" numberOfLines={1}>
-            {metaParts.filter(Boolean).join(' · ')}
-          </AppText>
-          {note ? (
-            <AppText variant="caption" tone="secondary" numberOfLines={1} style={{ fontStyle: 'italic' }}>
-              “{note}”
-            </AppText>
-          ) : null}
-        </View>
-        <View style={{ alignItems: 'flex-end', gap: 2 }}>
-          <MoneyText amount={row.amount} variant="numericBody" tone={row.isTransfer ? 'neutral' : 'auto'} />
-          {trailingMeta ? (
-            <AppText variant="caption" tone="muted" style={{ fontSize: 11 }}>
-              {trailingMeta}
-            </AppText>
-          ) : null}
-        </View>
-        {!selectionMode ? (
-          <Ionicons name="chevron-forward" size={16} color={theme.colors.muted} style={{ marginLeft: -6 }} />
-        ) : null}
-      </Pressable>
+        selected={selected}
+        accessibilityLabel={`${title}, ${row.isTransfer ? 'transfer' : row.amount < 0 ? 'expense' : 'income'}, ${timeLabel}${row.isReviewed ? '' : ', needs review'}`}
+      />
     </SwipeableRow>
   );
 }
@@ -768,11 +795,12 @@ function ViewOptionsSheet({
   onClearFilters: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <BottomSheet visible={visible} onClose={onClose} title="View options">
-      <View style={{ gap: theme.spacing.lg }}>
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="captionMedium" tone="secondary">
+      <View style={{ gap: d.space.section, paddingBottom: d.space.related }}>
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
             Group by
           </AppText>
           <SegmentedControl
@@ -783,34 +811,30 @@ function ViewOptionsSheet({
             value={grouping}
             onChange={onGroupingChange}
           />
-          <AppText variant="caption" tone="muted">
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             {grouping === 'auto'
               ? `Automatic — currently grouped by ${resolved}.`
               : `Showing ${resolved} groups.`}
           </AppText>
         </View>
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacing.md }}>
-          <View style={{ flex: 1, gap: 2 }}>
-            <AppText variant="bodySmall">Statement groups</AppText>
-            <AppText variant="caption" tone="muted">
-              Subtotal headers for each day, week or month.
-            </AppText>
-          </View>
-          <M3Switch value={statementGroups} onValueChange={onStatementGroupsChange} />
+        <View>
+          <SettingSwitch
+            title="Statement groups"
+            subtitle="Subtotal headers for each day, week or month."
+            value={statementGroups}
+            onValueChange={onStatementGroupsChange}
+          />
+          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: d.color.divider }} />
+          <SettingSwitch
+            title="Category icons"
+            subtitle="Colour-coded icons with a review tick."
+            value={showIcons}
+            onValueChange={onShowIconsChange}
+          />
         </View>
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacing.md }}>
-          <View style={{ flex: 1, gap: 2 }}>
-            <AppText variant="bodySmall">Category icons</AppText>
-            <AppText variant="caption" tone="muted">
-              Colour-coded icons with a review tick.
-            </AppText>
-          </View>
-          <M3Switch value={showIcons} onValueChange={onShowIconsChange} />
-        </View>
-
-        <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
+        <View style={{ flexDirection: 'row', gap: d.space.related }}>
           <Button
             label={filterCount > 0 ? `Filters · ${filterCount}` : 'Filters'}
             variant="secondary"
@@ -828,6 +852,7 @@ function ViewOptionsSheet({
 
 function BulkActionBar({ ids, onDone, onDelete }: { ids: string[]; onDone: () => void; onDelete: () => void }) {
   const theme = useTheme();
+  const d = theme.design;
   const [sheet, setSheet] = useState<'none' | 'category' | 'account' | 'tag'>('none');
   const categories = useQuery(() => listCategories(), []);
   const accounts = useQuery(() => listAccounts(), []);
@@ -851,15 +876,15 @@ function BulkActionBar({ ids, onDone, onDelete }: { ids: string[]; onDone: () =>
     <View
       style={{
         position: 'absolute',
-        left: theme.spacing.lg,
-        right: theme.spacing.lg,
-        bottom: theme.spacing.xl,
-        backgroundColor: theme.m3.color.surfaceContainerHigh,
-        borderRadius: theme.m3.shape.extraLarge,
-        padding: theme.spacing.md,
+        left: d.space.block,
+        right: d.space.block,
+        bottom: BOTTOM_NAV_HEIGHT + d.space.block,
+        backgroundColor: d.color.surface,
+        borderRadius: d.shape.panel,
+        padding: d.space.related,
         ...theme.shadow('lg'),
       }}>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: theme.spacing.sm }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: d.space.tight }}>
         <BulkButton icon="pricetag-outline" label="Category" onPress={() => setSheet('category')} />
         <BulkButton icon="wallet-outline" label="Account" onPress={() => setSheet('account')} />
         <BulkButton icon="pricetags-outline" label="Tag" onPress={() => setSheet('tag')} />
@@ -935,18 +960,24 @@ function BulkButton({
   tone?: 'negative';
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
       style={({ pressed }) => ({
         flex: 1,
+        minHeight: d.size.touchTarget,
         alignItems: 'center',
-        gap: 4,
-        paddingVertical: theme.spacing.sm,
-        opacity: pressed ? 0.6 : 1,
+        justifyContent: 'center',
+        gap: d.space.tight,
+        paddingVertical: d.space.related,
+        borderRadius: d.shape.input,
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
       })}>
-      <Ionicons name={icon} size={22} color={tone === 'negative' ? theme.m3.color.error : theme.m3.color.onSurfaceVariant} />
-      <AppText variant="labelSmall" tone={tone === 'negative' ? 'negative' : 'secondary'}>
+      <Ionicons name={icon} size={d.size.iconRow} color={tone === 'negative' ? d.color.expense : d.color.mutedInk} />
+      <AppText variant="caption" style={{ color: tone === 'negative' ? d.color.expense : d.color.mutedInk }}>
         {label}
       </AppText>
     </Pressable>
@@ -976,22 +1007,56 @@ function FilterSheet({
   visible,
   onClose,
   filters,
+  previewFilters,
   onApply,
   onClear,
 }: {
   visible: boolean;
   onClose: () => void;
   filters: TransactionFilters;
+  /** Builds the transaction query for a draft so Apply can preview matches (§08). */
+  previewFilters: (draft: TransactionFilters) => TransactionFilters;
   onApply: (filters: TransactionFilters) => void;
   onClear: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [draft, setDraft] = useState<TransactionFilters>(filters);
   const [sheet, setSheet] = useState<'none' | 'accounts' | 'categories' | 'tags' | 'from' | 'to'>('none');
+  const [match, setMatch] = useState<{ key: string; count: number | null }>({ key: '', count: null });
 
   const accounts = useQuery(() => listAccounts(), []);
   const categories = useQuery(() => listCategories(), []);
   const tags = useQuery(() => listTags(), []);
+
+  useEffect(() => {
+    if (visible) setDraft(filters);
+  }, [visible, filters]);
+
+  const previewKey = JSON.stringify(previewFilters(draft));
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    const params = JSON.parse(previewKey) as TransactionFilters;
+    const timer = setTimeout(() => {
+      countTransactions(params)
+        .then((count) => {
+          if (!cancelled) setMatch({ key: previewKey, count });
+        })
+        .catch(() => {
+          if (!cancelled) setMatch({ key: previewKey, count: null });
+        });
+    }, 160);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [visible, previewKey]);
+
+  const previewReady = match.key === previewKey && match.count !== null;
+  const applyLabel = previewReady
+    ? `Show ${match.count} transaction${match.count === 1 ? '' : 's'}`
+    : 'Show results';
 
   const accountName = (id: string) => accounts.data?.find((account) => account.id === id)?.name ?? id;
   const categoryName = (id: string) => categories.data?.find((category) => category.id === id)?.name ?? id;
@@ -1011,15 +1076,23 @@ function FilterSheet({
       title="Filters"
       maxHeightRatio={0.9}
       footer={
-        <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
-          <Button label="Clear all" variant="secondary" onPress={onClear} style={{ flex: 1 }} />
-          <Button label="Apply" onPress={() => onApply(draft)} style={{ flex: 2 }} />
+        <View style={{ flexDirection: 'row', gap: d.space.related }}>
+          <Button
+            label="Clear all"
+            variant="secondary"
+            onPress={() => {
+              setDraft({});
+              onClear();
+            }}
+            style={{ flex: 1 }}
+          />
+          <Button label={applyLabel} onPress={() => onApply(draft)} style={{ flex: 2 }} />
         </View>
       }>
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: d.space.section, paddingBottom: d.space.related }}>
         {/* Date */}
         <FilterBlock label="Date">
-          <View style={{ flexDirection: 'row', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
             <Chip label={draft.from ? `From ${draft.from}` : 'From'} selected={Boolean(draft.from)} onPress={() => setSheet('from')} />
             <Chip label={draft.to ? `To ${draft.to}` : 'To'} selected={Boolean(draft.to)} onPress={() => setSheet('to')} />
             <Chip
@@ -1044,7 +1117,7 @@ function FilterSheet({
           label="Accounts"
           actionLabel={draft.accountIds?.length ? 'Clear' : undefined}
           onAction={() => setDraft({ ...draft, accountIds: undefined })}>
-          <View style={{ flexDirection: 'row', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
             {(draft.accountIds ?? []).map((id) => (
               <Chip key={id} label={accountName(id)} selected onPress={() => setDraft({ ...draft, accountIds: draft.accountIds?.filter((x) => x !== id) })} />
             ))}
@@ -1057,7 +1130,7 @@ function FilterSheet({
           label="Categories"
           actionLabel={draft.categoryIds?.length ? 'Clear' : undefined}
           onAction={() => setDraft({ ...draft, categoryIds: undefined })}>
-          <View style={{ flexDirection: 'row', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
             {(draft.categoryIds ?? []).map((id) => (
               <Chip key={id} label={categoryName(id)} selected onPress={() => setDraft({ ...draft, categoryIds: draft.categoryIds?.filter((x) => x !== id) })} />
             ))}
@@ -1072,7 +1145,7 @@ function FilterSheet({
 
         {/* Amount */}
         <FilterBlock label="Amount">
-          <View style={{ flexDirection: 'row', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
             {amountPresets.map(([label, min, max]) => (
               <Chip
                 key={label}
@@ -1081,7 +1154,7 @@ function FilterSheet({
                 onPress={() => setDraft({ ...draft, minAmount: min, maxAmount: max })}
               />
             ))}
-            {(draft.minAmount !== undefined || draft.maxAmount !== undefined) ? (
+            {draft.minAmount !== undefined || draft.maxAmount !== undefined ? (
               <Chip label="Clear" onPress={() => setDraft({ ...draft, minAmount: undefined, maxAmount: undefined })} />
             ) : null}
           </View>
@@ -1092,7 +1165,7 @@ function FilterSheet({
           label="Tags"
           actionLabel={draft.tagIds?.length ? 'Clear' : undefined}
           onAction={() => setDraft({ ...draft, tagIds: undefined })}>
-          <View style={{ flexDirection: 'row', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
             {(draft.tagIds ?? []).map((id) => (
               <Chip key={id} label={tagName(id)} selected onPress={() => setDraft({ ...draft, tagIds: draft.tagIds?.filter((x) => x !== id) })} />
             ))}
@@ -1102,7 +1175,7 @@ function FilterSheet({
 
         {/* Toggles */}
         <FilterBlock label="Include">
-          <View style={{ flexDirection: 'row', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
             <Chip label="Transfers" selected={draft.includeTransfers === true} onPress={() => setDraft({ ...draft, includeTransfers: draft.includeTransfers === true ? false : true })} />
             <Chip label="Refunds" selected={draft.includeRefunds === true} onPress={() => setDraft({ ...draft, includeRefunds: draft.includeRefunds === true ? false : true })} />
             <Chip label="Adjustments" selected={draft.includeAdjustments === true} onPress={() => setDraft({ ...draft, includeAdjustments: draft.includeAdjustments === true ? false : true })} />
@@ -1112,7 +1185,7 @@ function FilterSheet({
 
         {/* Where the row came from */}
         <FilterBlock label="Source">
-          <View style={{ flexDirection: 'row', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
             <Chip
               label="Imported"
               selected={draft.importedOnly === true}
@@ -1136,21 +1209,22 @@ function FilterSheet({
             style={{
               flexDirection: 'row',
               alignItems: 'center',
-              gap: theme.spacing.sm,
-              backgroundColor: theme.colors.inputBackground,
-              borderRadius: theme.radius.md,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.colors.border,
-              paddingHorizontal: theme.spacing.md,
-              height: 42,
+              gap: d.space.related,
+              backgroundColor: d.color.mutedSurface,
+              borderRadius: d.shape.input,
+              borderWidth: 1,
+              borderColor: d.color.outline,
+              paddingHorizontal: d.size.fieldHorizontalInset,
+              minHeight: d.size.field,
             }}>
-            <Ionicons name="storefront-outline" size={16} color={theme.colors.muted} />
+            <Ionicons name="storefront-outline" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
             <TextInput
               value={draft.merchant ?? ''}
               onChangeText={(value) => setDraft({ ...draft, merchant: value || undefined })}
               placeholder="Merchant contains…"
-              placeholderTextColor={theme.colors.muted}
-              style={{ flex: 1, color: theme.colors.text, fontFamily: theme.typography.body.fontFamily, fontSize: 15, paddingVertical: 0 }}
+              placeholderTextColor={d.color.mutedInk}
+              accessibilityLabel="Merchant contains"
+              style={{ flex: 1, color: d.color.ink, ...d.type.body, paddingVertical: 0 }}
             />
           </View>
         </FilterBlock>
@@ -1238,15 +1312,20 @@ function FilterBlock({
   onAction?: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={{ gap: theme.spacing.sm }}>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <AppText variant="titleSmall" tone="secondary">
+    <View style={{ gap: d.space.related }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: d.space.related, minHeight: actionLabel && onAction ? d.size.touchTarget : undefined }}>
+        <AppText variant="action" style={{ color: d.color.ink, flex: 1 }}>
           {label}
         </AppText>
         {actionLabel && onAction ? (
-          <Pressable onPress={onAction} hitSlop={8}>
-            <AppText variant="labelLarge" tone="accent">
+          <Pressable
+            onPress={onAction}
+            accessibilityRole="button"
+            accessibilityLabel={`${actionLabel} ${label}`}
+            style={{ minHeight: d.size.touchTarget, justifyContent: 'center' }}>
+            <AppText variant="action" style={{ color: d.color.primary }}>
               {actionLabel}
             </AppText>
           </Pressable>

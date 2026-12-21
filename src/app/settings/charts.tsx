@@ -1,28 +1,78 @@
 import React, { useMemo } from 'react';
 import { View } from 'react-native';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
+import { useMoney } from '@/hooks/useMoney';
 import { useTheme } from '@/theme/theme';
-import { Card, ListGroup, Row, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
+import { Card, ListGroup, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
-import { Button, Chip, SettingSwitch } from '@/components/ui/controls';
+import { Button, Chip, SegmentedControl, SettingSwitch } from '@/components/ui/controls';
+import { PrivacyBoundary } from '@/components/ui/primitives';
 import { BarChart, DonutChart, LineChart, type Point } from '@/components/charts';
 import { useChartSettings } from '@/hooks/useChartSettings';
 import { useSettingsStore } from '@/stores/settings.store';
 import { toast } from '@/stores/ui.store';
 import { DEFAULT_SETTINGS, type ChartsSettings } from '@/services/settings.service';
 
+const TREND_OPTIONS = [
+  { value: 'line' as const, label: 'Line' },
+  { value: 'area' as const, label: 'Area' },
+  { value: 'bar' as const, label: 'Bars' },
+];
+
+const COLOR_OPTIONS = [
+  { value: 'theme' as const, label: 'Theme' },
+  { value: 'category' as const, label: 'Category' },
+];
+
+const BREAKDOWN_OPTIONS = [
+  { value: 'donut' as const, label: 'Donut' },
+  { value: 'pie' as const, label: 'Pie' },
+];
+
+function LabeledControl({
+  label,
+  helper,
+  children,
+}: {
+  label: string;
+  helper?: string;
+  children: React.ReactNode;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+      <AppText variant="row" style={{ color: d.color.ink }}>
+        {label}
+      </AppText>
+      {children}
+      {helper ? (
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {helper}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
+
 /**
- * Chart presentation settings. The preview at the top uses the real chart
- * components, so every change is visible immediately and cannot drift from what
- * the rest of the app renders.
+ * Chart presentation settings — Preferences template (DESIGN.md §06/§08).
+ * The preview at the top uses the real chart components, so every change is
+ * visible immediately and cannot drift from what the rest of the app renders.
  */
 export default function ChartSettingsScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
+  const money = useMoney();
   const charts = useSettingsStore((state) => state.charts);
   const reduceMotion = useSettingsStore((state) => state.appearance.reduceMotion);
   const update = useSettingsStore((state) => state.update);
   const effective = useChartSettings();
   const set = <K extends keyof ChartsSettings>(key: K, value: ChartsSettings[K]) => update('charts', { [key]: value });
+
+  const previewHeight = layout.width >= 600 ? d.size.chartHeightWide : d.size.chartHeightPhone;
 
   const previewPoints = useMemo<Point[]>(
     () => [
@@ -46,6 +96,8 @@ export default function ChartSettingsScreen() {
       })),
     [theme.chart.categorical],
   );
+  const sliceTotal = previewSlices.reduce((sum, slice) => sum + slice.value, 0);
+  const trendLabel = charts.trendStyle === 'bar' ? 'Bars' : charts.trendStyle === 'area' ? 'Area' : 'Line';
 
   return (
     <ScrollScreen>
@@ -59,113 +111,138 @@ export default function ChartSettingsScreen() {
         }}
       />
 
-      <View style={{ gap: theme.spacing.lg }}>
-        <Card>
-          <Row justify="space-between" align="flex-end" style={{ marginBottom: theme.spacing.md }}>
-            <View style={{ gap: 2 }}>
-              <AppText variant="titleSmall">Preview</AppText>
-              <AppText variant="caption" tone="muted">
-                {charts.trendStyle === 'bar' ? 'Bar' : charts.trendStyle === 'area' ? 'Area' : 'Line'} ·{' '}
-                {charts.colorSource === 'category' ? 'Category colours' : 'Theme colours'}
+      <View style={{ gap: layout.sectionGap }}>
+        <Card style={{ gap: d.space.block }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              alignItems: 'flex-end',
+              justifyContent: 'space-between',
+              gap: d.space.related,
+            }}>
+            <View style={{ flex: 1, minWidth: 140, gap: d.space.micro }}>
+              <AppText variant="section" style={{ color: d.color.ink }}>
+                Preview
+              </AppText>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                {trendLabel} · {charts.colorSource === 'category' ? 'Category colours' : 'Theme colours'}
               </AppText>
             </View>
-            <AppText variant="caption" tone="muted">
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               {effective.showGrid ? 'Grid on' : 'Clean'}
             </AppText>
-          </Row>
-          {charts.trendStyle === 'bar' ? (
-            <BarChart points={previewPoints} height={132} color={theme.chart.series[0]} compactLabels />
-          ) : (
-            <LineChart
-              points={previewPoints}
-              height={132}
-              color={theme.chart.series[0]}
-              showArea={charts.trendStyle === 'area'}
-              showAverage={charts.showAverage}
-            />
-          )}
-          <Row justify="space-between" align="center" style={{ marginTop: theme.spacing.lg }}>
-            <DonutChart
-              slices={previewSlices}
-              size={104}
-              thickness={16}
-              centerTop="Total"
-              centerBottom="₹10k"
-            />
-            <View style={{ gap: 6, flex: 1, marginLeft: theme.spacing.lg }}>
-              {previewSlices.map((slice) => (
-                <Row key={slice.id} justify="space-between" gap="sm">
-                  <Row gap="xs" align="center">
-                    <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: slice.color }} />
-                    <AppText variant="caption" tone="secondary">
-                      {slice.label}
-                    </AppText>
-                  </Row>
-                  <AppText variant="numericCaption" tone="muted">
-                    {Math.round((slice.value / 10_000) * 100)}%
-                  </AppText>
-                </Row>
-              ))}
+          </View>
+
+          <PrivacyBoundary
+            label="Chart preview hidden while Privacy Mode is on"
+            fallback={
+              <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                Preview hidden while Privacy Mode is on.
+              </AppText>
+            }>
+            <View style={{ gap: d.space.block }}>
+              {charts.trendStyle === 'bar' ? (
+                <BarChart
+                  points={previewPoints}
+                  height={previewHeight}
+                  color={theme.chart.series[0]}
+                  compactLabels
+                />
+              ) : (
+                <LineChart
+                  points={previewPoints}
+                  height={previewHeight}
+                  color={theme.chart.series[0]}
+                  showArea={charts.trendStyle === 'area'}
+                  showAverage={charts.showAverage}
+                />
+              )}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: d.space.block,
+                }}>
+                <DonutChart
+                  slices={previewSlices}
+                  size={104}
+                  thickness={16}
+                  centerTop="Total"
+                  centerBottom={money.format(10_000 * 100, { compact: true })}
+                />
+                <View style={{ flex: 1, minWidth: 140, gap: d.space.tight }}>
+                  {previewSlices.map((slice) => (
+                    <View
+                      key={slice.id}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: d.space.related,
+                      }}>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: d.space.related,
+                          flexShrink: 1,
+                          minWidth: 0,
+                        }}>
+                        <View
+                          style={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: 4,
+                            backgroundColor: slice.color,
+                          }}
+                        />
+                        <AppText variant="meta" numberOfLines={1} style={{ color: d.color.mutedInk }}>
+                          {slice.label}
+                        </AppText>
+                      </View>
+                      <AppText variant="meta" style={{ color: d.color.ink }}>
+                        {money.percent((slice.value / sliceTotal) * 100, 0)}
+                      </AppText>
+                    </View>
+                  ))}
+                </View>
+              </View>
             </View>
-          </Row>
+          </PrivacyBoundary>
         </Card>
 
         <ListGroup title="Style">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <AppText variant="captionMedium" tone="secondary">
-              Trend chart
-            </AppText>
-            <Row gap="sm" wrap>
-              {(['line', 'area', 'bar'] as const).map((style) => (
-                <Chip
-                  key={style}
-                  label={style === 'line' ? 'Line' : style === 'area' ? 'Area' : 'Bars'}
-                  selected={charts.trendStyle === style}
-                  onPress={() => set('trendStyle', style)}
-                />
-              ))}
-            </Row>
-            <AppText variant="caption" tone="muted">
-              Area is the default: it reads as a trend without hiding the magnitude.
-            </AppText>
-
-            <AppText variant="captionMedium" tone="secondary" style={{ marginTop: theme.spacing.sm }}>
-              Colours
-            </AppText>
-            <Row gap="sm" wrap>
-              <Chip
-                label="Follow theme"
-                selected={charts.colorSource === 'theme'}
-                onPress={() => set('colorSource', 'theme')}
-              />
-              <Chip
-                label="Category colours"
-                selected={charts.colorSource === 'category'}
-                onPress={() => set('colorSource', 'category')}
-              />
-            </Row>
-            <AppText variant="caption" tone="muted">
-              {charts.colorSource === 'theme'
+          <LabeledControl
+            label="Trend chart"
+            helper="Area is the default: it reads as a trend without hiding the magnitude.">
+            <SegmentedControl
+              options={TREND_OPTIONS}
+              value={charts.trendStyle}
+              onChange={(value) => set('trendStyle', value)}
+            />
+          </LabeledControl>
+          <LabeledControl
+            label="Colours"
+            helper={
+              charts.colorSource === 'theme'
                 ? 'Charts use the accent palette, so changing the accent restyles every graph.'
-                : 'Charts keep each category’s own colour so you can recognise them at a glance.'}
-            </AppText>
-
-            <AppText variant="captionMedium" tone="secondary" style={{ marginTop: theme.spacing.sm }}>
-              Category breakdown
-            </AppText>
-            <Row gap="sm" wrap>
-              <Chip
-                label="Donut"
-                selected={charts.breakdownStyle === 'donut'}
-                onPress={() => set('breakdownStyle', 'donut')}
-              />
-              <Chip
-                label="Pie"
-                selected={charts.breakdownStyle === 'pie'}
-                onPress={() => set('breakdownStyle', 'pie')}
-              />
-            </Row>
-          </View>
+                : 'Charts keep each category’s own colour so you can recognise them at a glance.'
+            }>
+            <SegmentedControl
+              options={COLOR_OPTIONS}
+              value={charts.colorSource}
+              onChange={(value) => set('colorSource', value)}
+            />
+          </LabeledControl>
+          <LabeledControl label="Category breakdown">
+            <SegmentedControl
+              options={BREAKDOWN_OPTIONS}
+              value={charts.breakdownStyle}
+              onChange={(value) => set('breakdownStyle', value)}
+            />
+          </LabeledControl>
         </ListGroup>
 
         <ListGroup title="Details">
@@ -212,11 +289,10 @@ export default function ChartSettingsScreen() {
             value={charts.animate && !reduceMotion}
             onValueChange={(value) => set('animate', value)}
           />
-          <View style={{ paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.lg, gap: theme.spacing.md }}>
-            <AppText variant="captionMedium" tone="secondary">
-              Point budget
-            </AppText>
-            <Row gap="sm" wrap>
+          <LabeledControl
+            label="Point budget"
+            helper="Longer series are sampled evenly (first and last always kept) so a one-year daily chart never turns into hundreds of SVG nodes. 120 is the right balance for a phone.">
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
               {([60, 120, 240] as const).map((value) => (
                 <Chip
                   key={value}
@@ -225,25 +301,24 @@ export default function ChartSettingsScreen() {
                   onPress={() => set('maxPoints', value)}
                 />
               ))}
-            </Row>
-            <AppText variant="caption" tone="muted">
-              Longer series are sampled evenly (first and last always kept) so a one-year daily chart never turns into hundreds
-              of SVG nodes. 120 is the right balance for a phone.
-            </AppText>
-          </View>
+            </View>
+          </LabeledControl>
         </ListGroup>
 
-        <Button
-          label="Reset chart settings"
-          variant="secondary"
-          onPress={() => {
-            update('charts', DEFAULT_SETTINGS.charts);
-            toast.success('Chart settings reset');
-          }}
-        />
-        <AppText variant="caption" tone="muted" style={{ paddingHorizontal: theme.spacing.xs }}>
-          Dashboard widgets can still override the chart type and average line from their own configure sheet.
-        </AppText>
+        <View style={{ gap: d.space.related }}>
+          <Button
+            label="Reset chart settings"
+            variant="secondary"
+            onPress={() => {
+              update('charts', DEFAULT_SETTINGS.charts);
+              toast.success('Chart settings reset');
+            }}
+            style={{ alignSelf: 'flex-start' }}
+          />
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Dashboard widgets can still override the chart type and average line from their own configure sheet.
+          </AppText>
+        </View>
       </View>
     </ScrollScreen>
   );

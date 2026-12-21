@@ -580,11 +580,13 @@ function total(paise: number): number {
  * and recent activity. Everything else is one tap away in the editor.
  */
 export const DEFAULT_WIDGETS: { type: string; width: 'full' | 'half'; height: 'compact' | 'medium' | 'tall' }[] = [
+  { type: 'safe_to_spend', width: 'full', height: 'tall' },
+  { type: 'recurring_upcoming', width: 'full', height: 'tall' },
+  { type: 'recent_transactions', width: 'full', height: 'tall' },
   { type: 'net_worth', width: 'full', height: 'tall' },
   { type: 'quick_actions', width: 'full', height: 'compact' },
   { type: 'income_expense', width: 'full', height: 'medium' },
   { type: 'category_breakdown', width: 'full', height: 'medium' },
-  { type: 'recent_transactions', width: 'full', height: 'medium' },
 ];
 
 /** The pre-“finance polish” default layout, used for a one-time tidy-up. */
@@ -638,6 +640,13 @@ export async function ensureSafeToSpendWidget(): Promise<boolean> {
   const anchorPosition = quickActions[0]?.position ?? netWorth[0]!.position ?? 0;
   const position = anchorPosition + 1;
   const existing = await db.select().from(dashboardWidgets).where(eq(dashboardWidgets.type, 'safe_to_spend')).limit(1);
+
+  // Respect any existing arrangement: a safe-to-spend card already present
+  // (including the fresh default) must not be moved on later boots.
+  if (existing.length > 0) {
+    useSettingsStore.getState().update('dashboard', { safeToSpendPlaced: true });
+    return false;
+  }
 
   // Make room so the flagship card sits immediately after the anchor.
   await db

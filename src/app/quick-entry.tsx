@@ -1,15 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, IconName, Row } from '@/components/ui/layout';
+import { Card, Divider, IconName, Screen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
-import { Button, Chip, IconButton } from '@/components/ui/controls';
+import { Button, IconButton } from '@/components/ui/controls';
+import { AppBar, Field } from '@/components/ui/primitives';
 import { InfoBanner } from '@/components/ui/feedback';
-import { AmountField, DatePickerSheet, Field, FormSheet, PickerSheet } from '@/components/ui/sheets';
+import { AmountField, DatePickerSheet, FormSheet, PickerSheet } from '@/components/ui/sheets';
 import { BatchRow, type BatchEditField } from '@/components/QuickEntryBatchRow';
 import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { useMoney } from '@/hooks/useMoney';
@@ -71,6 +73,8 @@ function looksLikeList(value: string): boolean {
 
 export default function QuickEntryScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
   const params = useLocalSearchParams<{ type?: string; q?: string }>();
@@ -90,6 +94,8 @@ export default function QuickEntryScreen() {
   const [answerText, setAnswerText] = useState('');
   const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [executeError, setExecuteError] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState<string | null>(null);
   const [sheet, setSheet] = useState<'none' | 'account' | 'toAccount' | 'category' | 'date'>('none');
   const [rowEdit, setRowEdit] = useState<{ itemId: string; field: BatchEditField } | null>(null);
   const [nameDraft, setNameDraft] = useState('');
@@ -113,13 +119,16 @@ export default function QuickEntryScreen() {
   const execute = async (next: QuickEntryAnalysis) => {
     if (saving) return;
     setSaving(true);
+    setExecuteError(null);
     try {
       const result = await confirmQuickEntry(next);
       void publishWidgetSnapshot();
       announce(result);
       router.back();
     } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not save';
       toast.error(error instanceof Error ? error.message : 'Could not save');
+      setExecuteError(message);
       setPhase('confirm');
     } finally {
       setSaving(false);
@@ -138,6 +147,7 @@ export default function QuickEntryScreen() {
 
   const begin = (next: QuickEntryAnalysis) => {
     setAnalysis(next);
+    setExecuteError(null);
     setQuestionIndex(0);
     setAnswerText('');
     setSelectedLabels([]);
@@ -164,6 +174,7 @@ export default function QuickEntryScreen() {
     if (!sentence || busy) return;
     setBusy(true);
     setErrorText(null);
+    setExecuteError(null);
     try {
       if (!options.forceSingle && looksLikeList(sentence)) {
         const list = await analyzeQuickEntryBatch(sentence, { typeHint });
@@ -173,6 +184,7 @@ export default function QuickEntryScreen() {
             begin(list.data.items[0]!.analysis);
             return;
           }
+          setBatchError(null);
           setBatch(list.data);
           setPhase('batch');
           return;
@@ -211,6 +223,7 @@ export default function QuickEntryScreen() {
 
   const advance = (next: QuickEntryAnalysis) => {
     setAnalysis(next);
+    setExecuteError(null);
     if (next.questions.length > 0) {
       setQuestionIndex(0);
       setAnswerText('');
@@ -307,10 +320,12 @@ export default function QuickEntryScreen() {
   /* ------------------------------ Batch entry ------------------------------- */
 
   const patchRow = (itemId: string, patch: Partial<AiFinancialCommand>) => {
+    setBatchError(null);
     setBatch((current) => (current ? patchBatchItem(current, itemId, patch) : current));
   };
 
   const removeRow = (itemId: string) => {
+    setBatchError(null);
     setBatch((current) => (current ? removeBatchItem(current, itemId) : current));
   };
 
@@ -326,6 +341,7 @@ export default function QuickEntryScreen() {
   const saveBatch = async () => {
     if (!batch || saving || batch.items.length === 0 || blockedRows > 0) return;
     setSaving(true);
+    setBatchError(null);
     try {
       const outcome = await confirmQuickEntryBatch(batch);
       void publishWidgetSnapshot();
@@ -334,6 +350,16 @@ export default function QuickEntryScreen() {
         const savedIds = new Set(outcome.saved.map((entry) => entry.id));
         setBatch((current) => (current ? { ...current, items: current.items.filter((item) => !savedIds.has(item.id)) } : current));
         const savedCount = outcome.saved.length;
+        const failedItem = batch.items.find((item) => item.id === outcome.failed?.id);
+        const failedLabel = failedItem
+          ? failedItem.analysis.command.merchant ?? commandSummary(failedItem.analysis.command)
+          : null;
+        const reason = `${failedLabel ? `“${failedLabel}”` : 'One row'} could not be saved: ${outcome.failed.message}`;
+        setBatchError(
+          savedCount === 0
+            ? `${reason} Nothing was saved. Every row is still here — save again to retry.`
+            : `${reason} Saved ${savedCount} of ${batch.items.length}. Only the unsaved rows remain below — save again to retry them.`,
+        );
         toast.error(
           savedCount === 0 ? outcome.failed.message : `Saved ${savedCount} of ${batch.items.length}. ${outcome.failed.message}`,
           { title: savedCount === 0 ? 'Nothing was saved' : 'Some rows were not saved' },
@@ -352,6 +378,8 @@ export default function QuickEntryScreen() {
       }, { title });
       router.back();
     } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not save';
+      setBatchError(`${message} Nothing was saved. Your rows are still here — save again to retry.`);
       toast.error(error instanceof Error ? error.message : 'Could not save', { title: 'Nothing was saved' });
     } finally {
       setSaving(false);
@@ -437,100 +465,110 @@ export default function QuickEntryScreen() {
 
   if (status) {
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.background, paddingTop: insets.top }}>
-        <View style={styles.header}>
-          <IconButton icon="close" onPress={() => router.back()} accessibilityLabel="Close" />
-          <AppText variant="titleSmall">Quick Entry</AppText>
-          <View style={{ width: 40 }} />
+      <Screen>
+        <View style={{ flex: 1, width: '100%', maxWidth: 560, alignSelf: 'center' }}>
+          <AppBar title="Quick entry" leading={<HeaderCloseButton />} />
+          <View style={{ paddingTop: d.space.section, paddingBottom: Math.max(insets.bottom, d.space.section), gap: d.space.block }}>
+            <InfoBanner
+              tone="warning"
+              message={
+                status.code === 'not_configured'
+                  ? 'Add your DeepSeek API key to use natural-language entry. Manual entry keeps working offline.'
+                  : aiStatusMessage(status)
+              }
+            />
+            <Button label="Open AI settings" fullWidth onPress={() => router.push('/settings/ai' as never)} />
+            <Button
+              label="Enter manually instead"
+              variant="secondary"
+              fullWidth
+              onPress={() => router.replace('/transaction/new' as never)}
+            />
+          </View>
         </View>
-        <View style={{ padding: theme.spacing.lg, gap: theme.spacing.lg }}>
-          <InfoBanner
-            tone="warning"
-            message={
-              status.code === 'not_configured'
-                ? 'Add your DeepSeek API key to use natural-language entry. Manual entry keeps working offline.'
-                : aiStatusMessage(status)
-            }
-          />
-          <Button label="Open AI settings" fullWidth onPress={() => router.push('/settings/ai' as never)} />
-          <Button
-            label="Enter manually instead"
-            variant="secondary"
-            fullWidth
-            onPress={() => router.replace('/transaction/new' as never)}
-          />
-        </View>
-      </View>
+      </Screen>
     );
   }
 
   /* ---------------------------------- Render -------------------------------- */
 
-  return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.background, paddingTop: insets.top }}>
-      <View style={styles.header}>
-        <IconButton icon="close" onPress={() => router.back()} accessibilityLabel="Close" />
-        <AppText variant="titleSmall">Quick Entry</AppText>
-        <View style={{ width: 40 }} />
-      </View>
+  const headerSubtitle =
+    phase === 'input'
+      ? 'Describe it in your own words'
+      : phase === 'question'
+        ? 'One detail to confirm'
+        : phase === 'confirm'
+          ? 'Review before saving'
+          : 'Review every row';
 
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={{
-          paddingHorizontal: theme.spacing.lg,
-          paddingTop: theme.spacing.sm,
-          paddingBottom: theme.spacing.colossal * 2 + keyboard,
-        }}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}>
-        <View style={{ gap: theme.spacing.lg }}>
+  return (
+    <Screen>
+      <View style={{ flex: 1, width: '100%', maxWidth: 560, alignSelf: 'center' }}>
+        <AppBar title="Quick entry" subtitle={headerSubtitle} leading={<HeaderCloseButton />} />
+
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingTop: d.space.tight, paddingBottom: d.space.section, gap: layout.sectionGap }}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}>
           {/* Input */}
           {phase === 'input' ? (
             <>
-              <Card>
-                <TextInput
-                  value={input}
-                  onChangeText={setInput}
-                  placeholder={listMode ? 'One per line or comma-separated, e.g. 450 Zomato, 200 cab' : 'What happened? e.g. Spent 450 at Zomato'}
-                  placeholderTextColor={theme.colors.muted}
-                  multiline
-                  autoFocus
-                  editable={!busy}
-                  style={{
-                    minHeight: 64,
-                    color: theme.colors.text,
-                    fontFamily: theme.typography.body.fontFamily,
-                    fontSize: 16,
-                    lineHeight: 22,
-                  }}
-                />
-              </Card>
+              <Field
+                label="What happened?"
+                value={input}
+                onChangeText={setInput}
+                placeholder={
+                  listMode ? 'One per line or comma-separated, e.g. 450 Zomato, 200 cab' : 'e.g. Spent 450 at Zomato'
+                }
+                multiline
+                autoFocus
+                editable={!busy}
+                helper={
+                  listMode
+                    ? 'One movement per line or comma. Every row is reviewed before anything is saved.'
+                    : 'Words or figures — Wallnut maps the amount, account, category and date.'
+                }
+              />
 
-              <Row gap="sm">
-                <Button
-                  label={listMode ? 'Check them all' : 'Ask Wallnut'}
-                  size="lg"
-                  loading={busy}
-                  onPress={() => submit()}
-                  style={{ flex: 1 }}
-                />
-              </Row>
-
-              {errorText ? <InfoBanner tone="warning" message={errorText} /> : null}
+              {errorText ? (
+                <View accessibilityRole="alert">
+                  <InfoBanner tone="warning" title="Couldn’t read that" message={errorText} />
+                </View>
+              ) : null}
 
               {ai.suggestions ? (
-                <View style={{ gap: theme.spacing.sm }}>
-                  <AppText variant="captionMedium" tone="secondary">
-                    Try
+                <View style={{ gap: d.space.related }}>
+                  <AppText variant="section" style={{ color: d.color.ink }}>
+                    Try an example
                   </AppText>
-                  <Row gap="sm" wrap>
-                    {EXAMPLES.map((example) => (
-                      <Chip key={example} label={example} onPress={() => setInput(example)} />
+                  <View>
+                    {EXAMPLES.map((example, index) => (
+                      <React.Fragment key={example}>
+                        {index > 0 ? <Divider /> : null}
+                        <Pressable
+                          onPress={() => setInput(example)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Use example: ${example}`}
+                          style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: d.space.item,
+                            minHeight: d.size.ledgerRowOneLine,
+                            paddingVertical: d.space.item,
+                            backgroundColor: pressed ? d.color.pressed : 'transparent',
+                          })}>
+                          <AppText variant="row" style={{ flex: 1, color: d.color.ink }}>
+                            {example}
+                          </AppText>
+                          <Ionicons name="add-circle-outline" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+                        </Pressable>
+                      </React.Fragment>
                     ))}
-                  </Row>
-                  <AppText variant="caption" tone="muted">
-                    Several transactions at once? Separate them with commas or new lines — you review every one before anything is
-                    saved.
+                  </View>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                    Several transactions at once? Separate them with commas or new lines — you review every one before
+                    anything is saved.
                   </AppText>
                 </View>
               ) : null}
@@ -539,124 +577,192 @@ export default function QuickEntryScreen() {
 
           {/* Follow-up question */}
           {phase === 'question' && question ? (
-            <>
-              <Card>
-                <View style={{ gap: theme.spacing.md }}>
-                  <AppText variant="bodyMedium">{question.prompt}</AppText>
-                  {question.help ? (
-                    <AppText variant="caption" tone="muted">
-                      {question.help}
-                    </AppText>
-                  ) : null}
-                  {question.options.length > 0 ? (
-                    <Row gap="sm" wrap>
-                      {question.options.map((option) => (
-                        <Chip
-                          key={option.id}
-                          label={option.subtitle ? `${option.label} · ${option.subtitle}` : option.label}
-                          selected={question.multi ? selectedLabels.includes(option.label) : false}
+            <View style={{ gap: d.space.block }}>
+              <View style={{ gap: d.space.tight }}>
+                <AppText variant="section" style={{ color: d.color.ink }}>
+                  {question.prompt}
+                </AppText>
+                {question.help ? (
+                  <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                    {question.help}
+                  </AppText>
+                ) : null}
+              </View>
+
+              {question.options.length > 0 ? (
+                <View>
+                  {question.options.map((option, index) => {
+                    const selected = question.multi ? selectedLabels.includes(option.label) : false;
+                    return (
+                      <React.Fragment key={option.id}>
+                        {index > 0 ? <Divider /> : null}
+                        <Pressable
                           onPress={() => chooseOption(option)}
-                        />
-                      ))}
-                    </Row>
-                  ) : null}
-                  {question.allowFreeText ? (
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: theme.spacing.sm,
-                        backgroundColor: theme.colors.inputBackground,
-                        borderRadius: theme.radius.md,
-                        borderWidth: StyleSheet.hairlineWidth,
-                        borderColor: theme.colors.border,
-                        paddingHorizontal: theme.spacing.md,
-                        minHeight: 46,
-                      }}>
-                      <TextInput
-                        value={answerText}
-                        onChangeText={setAnswerText}
-                        placeholder={question.field === 'amount' ? '450' : question.multi ? 'Me, Rahul, Amit' : 'Type a name'}
-                        placeholderTextColor={theme.colors.muted}
-                        keyboardType={question.field === 'amount' ? 'decimal-pad' : 'default'}
-                        autoFocus
-                        onSubmitEditing={submitAnswer}
-                        style={{
-                          flex: 1,
-                          color: theme.colors.text,
-                          fontFamily: theme.typography.body.fontFamily,
-                          fontSize: 15,
-                          paddingVertical: 8,
-                        }}
-                      />
-                      <IconButton icon="arrow-forward" onPress={submitAnswer} accessibilityLabel="Continue" />
-                    </View>
-                  ) : null}
-                  <Row gap="sm">
-                    {question.options.length > 0 || question.multi ? (
-                      <Button label="Continue" onPress={submitAnswer} style={{ flex: 1 }} />
-                    ) : null}
-                    {question.skippable ? (
-                      <Button label={question.skipLabel ?? 'Skip'} variant="secondary" onPress={skip} style={{ flex: 1 }} />
-                    ) : null}
-                    <Button label="Back" variant="ghost" onPress={() => setPhase('input')} />
-                  </Row>
+                          accessibilityRole={question.multi ? 'checkbox' : 'button'}
+                          accessibilityLabel={option.subtitle ? `${option.label}, ${option.subtitle}` : option.label}
+                          accessibilityState={question.multi ? { checked: selected } : undefined}
+                          style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: d.space.item,
+                            minHeight: d.size.ledgerRowOneLine,
+                            paddingVertical: d.space.item,
+                            backgroundColor: pressed ? d.color.pressed : 'transparent',
+                          })}>
+                          <Ionicons
+                            name={question.multi ? (selected ? 'checkbox' : 'square-outline') : 'ellipse-outline'}
+                            size={d.size.iconRow}
+                            color={selected ? d.color.primary : d.color.mutedInk}
+                            accessible={false}
+                          />
+                          <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                            <AppText variant="row" style={{ color: selected ? d.color.primary : d.color.ink }}>
+                              {option.label}
+                            </AppText>
+                            {option.subtitle ? (
+                              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                                {option.subtitle}
+                              </AppText>
+                            ) : null}
+                          </View>
+                          {!question.multi ? (
+                            <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+                          ) : null}
+                        </Pressable>
+                      </React.Fragment>
+                    );
+                  })}
                 </View>
-              </Card>
-            </>
+              ) : null}
+
+              {question.allowFreeText ? (
+                <Field
+                  label={question.field === 'amount' ? 'Amount' : question.multi ? 'Add names' : 'Your answer'}
+                  value={answerText}
+                  onChangeText={setAnswerText}
+                  placeholder={question.field === 'amount' ? '450' : question.multi ? 'Me, Rahul, Amit' : 'Type a name'}
+                  keyboardType={question.field === 'amount' ? 'decimal-pad' : 'default'}
+                  autoFocus
+                  onSubmitEditing={submitAnswer}
+                  suffix={
+                    <IconButton
+                      icon="arrow-forward"
+                      onPress={submitAnswer}
+                      accessibilityLabel="Send answer"
+                      color={d.color.primary}
+                    />
+                  }
+                />
+              ) : null}
+            </View>
           ) : null}
 
           {/* Confirmation */}
           {phase === 'confirm' && analysis ? (
-            <>
-              <Card>
-                <View style={{ gap: theme.spacing.sm }}>
-                  <Row justify="space-between">
-                    <AppText variant="captionMedium" tone="secondary">
-                      {analysis.decision === 'compact_confirm' ? 'Ready to save' : commandSummary(analysis.command)}
-                    </AppText>
-                    <AppText variant="caption" tone="muted">
-                      {Math.round(analysis.command.confidence * 100)}% sure
-                    </AppText>
-                  </Row>
-                  {commandRows(analysis.resolved, analysis.local).map((row) =>
-                    row.field ? (
-                      <Pressable
-                        key={row.label}
-                        onPress={() => setSheet(row.field as 'account' | 'toAccount' | 'category' | 'date')}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Edit ${row.label.toLowerCase()}`}
-                        android_ripple={{ color: theme.colors.ripple }}
-                        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <AppText variant="bodySmall" tone="secondary">
+            <View style={{ gap: d.space.block }}>
+              <Card style={{ gap: d.space.related }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    gap: d.space.item,
+                  }}>
+                  <AppText variant="section" style={{ flex: 1, color: d.color.ink }}>
+                    {analysis.decision === 'compact_confirm' ? 'Ready to save' : commandSummary(analysis.command)}
+                  </AppText>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                    {Math.round(analysis.command.confidence * 100)}% sure
+                  </AppText>
+                </View>
+
+                <View>
+                  {commandRows(analysis.resolved, analysis.local).map((row, index) => {
+                    const editable = Boolean(row.field);
+                    const valueColor =
+                      row.tone === 'positive'
+                        ? d.color.income
+                        : row.tone === 'negative'
+                          ? d.color.expense
+                          : editable
+                            ? d.color.primary
+                            : row.tone === 'muted'
+                              ? d.color.mutedInk
+                              : d.color.ink;
+                    const content = (
+                      <>
+                        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                           {row.label}
                         </AppText>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
-                          <AppText
-                            variant="bodyMedium"
-                            tone={row.tone === 'positive' ? 'positive' : row.tone === 'negative' ? 'negative' : 'accent'}
-                            style={{ flexShrink: 1, textAlign: 'right' }}>
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'flex-end',
+                            gap: d.space.tight,
+                            flexShrink: 1,
+                          }}>
+                          <AppText variant="row" style={{ color: valueColor, textAlign: 'right', flexShrink: 1 }}>
                             {row.value}
                           </AppText>
-                          <Ionicons name="chevron-down" size={13} color={theme.colors.muted} />
+                          {editable ? (
+                            <Ionicons
+                              name="chevron-down"
+                              size={d.size.iconInline}
+                              color={d.color.mutedInk}
+                              accessible={false}
+                            />
+                          ) : null}
                         </View>
-                      </Pressable>
-                    ) : (
-                      <Row key={row.label} justify="space-between">
-                        <AppText variant="bodySmall" tone="secondary">
-                          {row.label}
-                        </AppText>
-                        <AppText
-                          variant="bodyMedium"
-                          tone={row.tone === 'positive' ? 'positive' : row.tone === 'negative' ? 'negative' : undefined}
-                          style={{ flexShrink: 1, textAlign: 'right' }}>
-                          {row.value}
-                        </AppText>
-                      </Row>
-                    ),
-                  )}
+                      </>
+                    );
+                    return (
+                      <React.Fragment key={`${row.label}-${index}`}>
+                        {index > 0 ? <Divider /> : null}
+                        {row.field ? (
+                          <Pressable
+                            onPress={() => setSheet(row.field as 'account' | 'toAccount' | 'category' | 'date')}
+                            accessibilityRole="button"
+                            accessibilityLabel={`${row.label}: ${row.value}. Change`}
+                            style={({ pressed }) => ({
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: d.space.item,
+                              minHeight: d.size.touchTarget,
+                              paddingVertical: d.space.item,
+                              backgroundColor: pressed ? d.color.pressed : 'transparent',
+                            })}>
+                            {content}
+                          </Pressable>
+                        ) : (
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: d.space.item,
+                              minHeight: d.size.touchTarget,
+                              paddingVertical: d.space.item,
+                            }}>
+                            {content}
+                          </View>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </View>
               </Card>
+
+              {executeError ? (
+                <View accessibilityRole="alert">
+                  <InfoBanner
+                    tone="negative"
+                    title="Couldn’t save this"
+                    message={`${executeError} Nothing was saved. Your details are still here — try Save again.`}
+                  />
+                </View>
+              ) : null}
 
               {analysis.resolved.unknown.category ? (
                 <InfoBanner
@@ -672,101 +778,177 @@ export default function QuickEntryScreen() {
               {analysis.command.intent === 'CREATE_SETTLEMENT' ? (
                 <InfoBanner message="This records a repayment against the oldest open debt — never income or spending." />
               ) : null}
-
-              <Row gap="sm">
-                <Button label="Save" size="lg" loading={saving} onPress={() => execute(analysis)} style={{ flex: 1 }} />
-                <Button label="Edit" size="lg" variant="secondary" onPress={openComposer} />
-              </Row>
-              <Button label="Cancel" variant="ghost" onPress={() => setPhase('input')} />
-            </>
+            </View>
           ) : null}
 
           {/* Bulk verification: every row is editable before anything saves */}
           {phase === 'batch' && batch ? (
-            <>
-              <Card>
-                <View style={{ gap: 6 }}>
-                  <Row justify="space-between">
-                    <AppText variant="titleSmall">
-                      {batch.items.length === 1 ? '1 transaction' : `${batch.items.length} transactions`}
-                    </AppText>
-                    {batch.cached ? (
-                      <AppText variant="caption" tone="muted">
-                        from cache
-                      </AppText>
-                    ) : null}
-                  </Row>
-                  <AppText variant="caption" tone="muted">
-                    Check the name, amount, category, date and account on each row — tap any of them to change it. Nothing is saved
-                    until you tap Save all.
+            <View style={{ gap: d.space.block }}>
+              <View style={{ gap: d.space.related }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: d.space.related,
+                  }}>
+                  <AppText variant="section" style={{ color: d.color.ink }}>
+                    {batch.items.length === 1 ? '1 transaction' : `${batch.items.length} transactions`}
                   </AppText>
-                  {blockedRows > 0 ? (
-                    <AppText variant="caption" style={{ color: theme.colors.warning }}>
-                      {blockedRows === 1 ? '1 row still needs attention.' : `${blockedRows} rows still need attention.`} Fix or remove
-                      {blockedRows === 1 ? ' it' : ' them'} to save.
+                  {batch.cached ? (
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      From cache
                     </AppText>
                   ) : null}
                 </View>
-              </Card>
+                <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                  Check the name, amount, category, date and account on each row — tap any of them to change it. Nothing
+                  is saved until you tap Save all.
+                </AppText>
+                {blockedRows > 0 ? (
+                  <AppText variant="meta" style={{ color: d.color.warning }}>
+                    {blockedRows === 1 ? '1 row still needs attention.' : `${blockedRows} rows still need attention.`} Fix
+                    or remove{blockedRows === 1 ? ' it' : ' them'} to save.
+                  </AppText>
+                ) : null}
+              </View>
 
-              {batch.items.map((item) => (
-                <BatchRow
-                  key={item.id}
-                  item={item}
-                  issue={batchRowIssue(item.analysis.command, item.analysis.missing)}
-                  disabled={saving}
-                  onEdit={openRowEditor}
-                  onDelete={removeRow}
-                />
-              ))}
+              {batchError ? (
+                <View accessibilityRole="alert">
+                  <InfoBanner
+                    tone="negative"
+                    title="Rows weren’t saved"
+                    message={batchError}
+                    actionLabel={saving ? undefined : 'Retry save'}
+                    onAction={saving ? undefined : () => void saveBatch()}
+                  />
+                </View>
+              ) : null}
+
+              <View style={{ gap: d.space.item }}>
+                {batch.items.map((item) => (
+                  <BatchRow
+                    key={item.id}
+                    item={item}
+                    issue={batchRowIssue(item.analysis.command, item.analysis.missing)}
+                    disabled={saving}
+                    onEdit={openRowEditor}
+                    onDelete={removeRow}
+                  />
+                ))}
+              </View>
 
               {batch.items.length === 0 ? (
                 <InfoBanner tone="warning" message="Every row was removed. Go back to type something else." />
               ) : null}
 
               {batch.excluded.length > 0 ? (
-                <Card>
-                  <View style={{ gap: theme.spacing.md }}>
-                    <AppText variant="captionMedium" tone="secondary">
-                      Not saved in bulk
-                    </AppText>
-                    {batch.excluded.map((fragment) => (
-                      <View key={fragment} style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md }}>
-                        <AppText variant="bodySmall" style={{ flex: 1 }} numberOfLines={2}>
-                          {fragment}
-                        </AppText>
-                        <Button label="Enter separately" size="sm" variant="secondary" onPress={() => openSeparately(fragment)} />
-                      </View>
+                <View style={{ gap: d.space.related }}>
+                  <AppText variant="section" style={{ color: d.color.ink }}>
+                    Not saved in bulk
+                  </AppText>
+                  <View>
+                    {batch.excluded.map((fragment, index) => (
+                      <React.Fragment key={fragment}>
+                        {index > 0 ? <Divider /> : null}
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: d.space.item,
+                            paddingVertical: d.space.item,
+                            minHeight: d.size.ledgerRowOneLine,
+                          }}>
+                          <AppText variant="row" style={{ flex: 1, minWidth: 0, color: d.color.ink }}>
+                            {fragment}
+                          </AppText>
+                          <Button
+                            label="Enter separately"
+                            variant="secondary"
+                            onPress={() => openSeparately(fragment)}
+                            accessibilityLabel={`Enter separately: ${fragment}`}
+                          />
+                        </View>
+                      </React.Fragment>
                     ))}
-                    <AppText variant="caption" tone="muted">
-                      Loans, splits and subscriptions need their own review, so bulk entry leaves them alone.
-                    </AppText>
                   </View>
-                </Card>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                    Loans, splits and subscriptions need their own review, so bulk entry leaves them alone.
+                  </AppText>
+                </View>
               ) : null}
+            </View>
+          ) : null}
+        </ScrollView>
 
-              <Row gap="sm">
-                <Button
-                  label={batch.items.length === 1 ? 'Save transaction' : `Save all ${batch.items.length}`}
-                  size="lg"
-                  loading={saving}
-                  disabled={batch.items.length === 0 || blockedRows > 0}
-                  onPress={saveBatch}
-                  style={{ flex: 1 }}
-                />
-              </Row>
+        {/* Anchored footer: one primary commit per active step */}
+        <View
+          style={{
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: d.color.divider,
+            paddingTop: d.space.item,
+            paddingBottom: keyboard > 0 ? d.space.item + keyboard : Math.max(insets.bottom, d.space.item),
+            gap: d.space.related,
+          }}>
+          {phase === 'input' ? (
+            <Button
+              label={listMode ? 'Check them all' : 'Ask Wallnut'}
+              fullWidth
+              loading={busy}
+              onPress={() => void submit()}
+            />
+          ) : null}
+
+          {phase === 'question' && question ? (
+            <View style={{ gap: d.space.related }}>
+              {question.options.length > 0 || question.multi ? (
+                <Button label="Continue" fullWidth onPress={submitAnswer} />
+              ) : null}
+              {question.skippable ? (
+                <Button label={question.skipLabel ?? 'Skip'} variant="secondary" fullWidth onPress={skip} />
+              ) : null}
+              <Button
+                label="Back"
+                variant="ghost"
+                onPress={() => setPhase('input')}
+                style={{ alignSelf: 'center' }}
+              />
+            </View>
+          ) : null}
+
+          {phase === 'confirm' && analysis ? (
+            <View style={{ gap: d.space.related }}>
+              <Button label="Save" fullWidth loading={saving} onPress={() => void execute(analysis)} />
+              <View style={{ flexDirection: 'row', gap: d.space.related }}>
+                <Button label="Edit" variant="secondary" onPress={openComposer} style={{ flex: 1 }} />
+                <Button label="Cancel" variant="ghost" onPress={() => setPhase('input')} style={{ flex: 1 }} />
+              </View>
+            </View>
+          ) : null}
+
+          {phase === 'batch' && batch ? (
+            <View style={{ gap: d.space.related }}>
+              <Button
+                label={batch.items.length === 1 ? 'Save transaction' : `Save all ${batch.items.length}`}
+                fullWidth
+                loading={saving}
+                disabled={batch.items.length === 0 || blockedRows > 0}
+                onPress={() => void saveBatch()}
+              />
               <Button
                 label="Back"
                 variant="ghost"
                 onPress={() => {
+                  setBatchError(null);
                   setBatch(null);
                   setPhase('input');
                 }}
+                style={{ alignSelf: 'center' }}
               />
-            </>
+            </View>
           ) : null}
         </View>
-      </ScrollView>
+      </View>
 
       {/* Inline editors for the confirmation card */}
       {analysis ? (
@@ -923,16 +1105,30 @@ export default function QuickEntryScreen() {
           </FormSheet>
         </>
       ) : null}
-    </View>
+    </Screen>
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-  },
-});
+/* --------------------------------- Pieces ---------------------------------- */
+
+function HeaderCloseButton() {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <Pressable
+      onPress={() => router.back()}
+      accessibilityRole="button"
+      accessibilityLabel="Close quick entry"
+      android_ripple={{ color: d.color.ripple, borderless: true }}
+      style={({ pressed }) => ({
+        width: d.size.touchTarget,
+        height: d.size.touchTarget,
+        borderRadius: d.shape.input,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
+      })}>
+      <Ionicons name="close" size={d.size.iconToolbar} color={d.color.ink} accessible={false} />
+    </Pressable>
+  );
+}

@@ -1,21 +1,47 @@
 import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { ListGroup, Row, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
+import { ListGroup, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
 import { Button, Chip, SettingSwitch } from '@/components/ui/controls';
 import { InfoBanner } from '@/components/ui/feedback';
 import { useSettingsStore } from '@/stores/settings.store';
 import { syncReminderNotifications, type SyncResult } from '@/services/notifications.service';
 
+function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: d.space.item,
+        minHeight: d.size.touchTarget,
+        paddingVertical: d.space.related,
+      }}>
+      <AppText variant="body" style={{ color: d.color.mutedInk, flexShrink: 1 }}>
+        {label}
+      </AppText>
+      <View style={{ flexShrink: 1 }}>{children}</View>
+    </View>
+  );
+}
+
 /**
- * Reminder notifications. Wallnut schedules real local notifications at 9:00
- * on each reminder date — no push service, no network, nothing leaves the
- * device. The same reminders stay visible inside the app.
+ * Reminder notifications — Preferences template (DESIGN.md §06/§08).
+ * Wallnut schedules real local notifications at 9:00 on each reminder date —
+ * no push service, no network, nothing leaves the device. The same reminders
+ * stay visible inside the app.
  */
 export default function NotificationSettings() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const notifications = useSettingsStore((state) => state.notifications);
   const update = useSettingsStore((state) => state.update);
   const [sync, setSync] = useState<SyncResult | null>(null);
@@ -50,12 +76,18 @@ export default function NotificationSettings() {
   ]);
 
   const toggle = (key: keyof typeof notifications) => (value: boolean) => update('notifications', { [key]: value });
+  const dailyStatus = notifications.dailyReminder
+    ? sync?.daily
+      ? `Scheduled · ${notifications.dailyReminderTime}`
+      : 'Not scheduled'
+    : 'Off';
+  const dailyTone = sync?.daily && notifications.dailyReminder ? 'positive' : notifications.dailyReminder ? 'warning' : 'muted';
 
   return (
     <ScrollScreen>
       <ScreenHeader title="Notifications" />
 
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: layout.sectionGap }}>
         <InfoBanner
           icon="notifications-outline"
           message="Wallnut posts local notifications at 9:00 on each reminder date, plus a daily check-in at the time you choose. Everything is scheduled on this device — no push service, no network."
@@ -69,11 +101,11 @@ export default function NotificationSettings() {
             onValueChange={toggle('dailyReminder')}
           />
           {notifications.dailyReminder ? (
-            <View style={{ paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.lg, gap: theme.spacing.sm }}>
-              <AppText variant="captionMedium" tone="secondary">
+            <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+              <AppText variant="action" style={{ color: d.color.ink }}>
                 Reminder time
               </AppText>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
                 {['09:00', '18:00', '20:00', '21:00', '22:00'].map((time) => (
                   <Chip
                     key={time}
@@ -83,7 +115,7 @@ export default function NotificationSettings() {
                   />
                 ))}
               </View>
-              <AppText variant="caption" tone="muted">
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                 This is a repeating local notification. It does not depend on an internet connection.
               </AppText>
             </View>
@@ -135,38 +167,49 @@ export default function NotificationSettings() {
           />
         </ListGroup>
 
-        <ListGroup title="Scheduled">
-          <View style={{ padding: theme.spacing.lg, gap: theme.spacing.md }}>
-            <Row justify="space-between">
-              <AppText variant="bodySmall" tone="secondary">
-                Notifications queued
-              </AppText>
-              <AppText variant="numericSmall">{sync ? sync.scheduled : '—'}</AppText>
-            </Row>
-            <Row justify="space-between">
-              <AppText variant="bodySmall" tone="secondary">
-                Daily check-in
-              </AppText>
-              <AppText variant="captionMedium" tone={sync?.daily ? 'positive' : notifications.dailyReminder ? 'warning' : 'muted'}>
-                {notifications.dailyReminder ? (sync?.daily ? `Scheduled · ${notifications.dailyReminderTime}` : 'Not scheduled') : 'Off'}
-              </AppText>
-            </Row>
-            {sync && !sync.permission ? (
-              <AppText variant="caption" tone="warning">
-                Android/iOS still needs permission. Enable notifications for Wallnut in your system settings, then tap
-                refresh.
-              </AppText>
-            ) : null}
+        <ListGroup
+          title="Scheduled"
+          footer={
+            <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.related }}>
+              Reminders refresh on every launch and whenever you finish editing a schedule. Nothing here affects your data —
+              the same reminders stay visible on Home.
+            </AppText>
+          }>
+          <InfoRow label="Notifications queued">
+            <AppText variant="money" style={{ color: d.color.ink }}>
+              {sync ? sync.scheduled : '—'}
+            </AppText>
+          </InfoRow>
+          <InfoRow label="Daily check-in">
+            <AppText
+              variant="action"
+              style={{
+                color:
+                  dailyTone === 'positive'
+                    ? d.color.income
+                    : dailyTone === 'warning'
+                      ? d.color.warning
+                      : d.color.mutedInk,
+              }}>
+              {dailyStatus}
+            </AppText>
+          </InfoRow>
+          {sync && !sync.permission ? (
+            <View style={{ paddingVertical: d.space.item }}>
+              <InfoBanner
+                tone="warning"
+                message="Android/iOS still needs permission. Enable notifications for Wallnut in your system settings, then tap refresh."
+              />
+            </View>
+          ) : null}
+          <View style={{ paddingVertical: d.space.item }}>
             <Button
               label={syncing ? 'Refreshing…' : 'Refresh reminders'}
               variant="secondary"
               onPress={() => void runSync()}
               disabled={syncing}
+              style={{ alignSelf: 'flex-start' }}
             />
-            <AppText variant="caption" tone="muted">
-              Reminders refresh on every launch and whenever you finish editing a schedule. Nothing here affects your data —
-              the same reminders stay visible on Home.
-            </AppText>
           </View>
         </ListGroup>
       </View>

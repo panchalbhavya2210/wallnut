@@ -1,11 +1,23 @@
 import React from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, View, type RefreshControlProps, type StyleProp, type ViewStyle } from 'react-native';
+import { router, usePathname } from 'expo-router';
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+  type RefreshControlProps,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { FadeInUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { useUiStore } from '@/stores/ui.store';
+import { BOTTOM_NAV_HEIGHT, shouldShowBottomNav } from '@/utils/routes';
+import { hexToRgba } from '@/theme/design';
 import { AppText, type TextTone } from './text';
 import { ScreenHint } from '../ScreenHint';
 import { HeaderMenuButton } from '../HeaderMenuButton';
@@ -16,28 +28,42 @@ export type IconName = keyof typeof Ionicons.glyphMap;
 
 export interface ScreenProps {
   children: React.ReactNode;
-  /** Adds bottom padding so content clears the tab bar. */
+  /** Adds bottom padding so content clears the tab bar/FAB. */
   bottomInset?: boolean;
   style?: StyleProp<ViewStyle>;
   padded?: boolean;
   edges?: 'top' | 'none';
 }
 
-export function Screen({ children, bottomInset, style, padded = true, edges = 'top' }: ScreenProps) {
+/**
+ * Screen shell. Horizontal gutter is owned once here (per measured window
+ * width); screens never add another page gutter inside a plain list.
+ */
+export function Screen({ children, style, padded = true, edges = 'top' }: ScreenProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const layout = useDesignLayout();
   return (
-    <Animated.View
-      entering={theme.motion.reduceMotion ? undefined : FadeInUp.duration(220)}
+    <View
       style={[
-        { flex: 1, backgroundColor: theme.colors.background },
-        padded ? { paddingHorizontal: theme.spacing.lg } : null,
+        { flex: 1, backgroundColor: theme.design.color.canvas },
+        padded ? { paddingHorizontal: layout.gutter } : null,
         edges === 'top' ? { paddingTop: insets.top } : null,
         style,
       ]}>
       {children}
-    </Animated.View>
+    </View>
   );
+}
+
+/** Centered content wrapper: 640 reading column at 600–839, max 1120 wide. */
+function useContentColumn(): ViewStyle {
+  const layout = useDesignLayout();
+  return {
+    width: '100%',
+    maxWidth: layout.readingColumn ?? layout.maxContentWidth,
+    alignSelf: 'center',
+  };
 }
 
 export function ScrollScreen({
@@ -48,7 +74,17 @@ export function ScrollScreen({
   ...rest
 }: ScreenProps & { contentContainerStyle?: StyleProp<ViewStyle>; refreshControl?: React.ReactElement<RefreshControlProps> }) {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
+  const insets = useSafeAreaInsets();
   const chartScrubbing = useUiStore((state) => state.chartScrubbing);
+  const pathname = usePathname();
+  const column = useContentColumn();
+  const bottomClearance = bottomInset
+    ? shouldShowBottomNav(pathname)
+      ? BOTTOM_NAV_HEIGHT + d.space.section + Math.max(insets.bottom, 0)
+      : d.space.section
+    : d.space.section;
   return (
     <Screen padded={false} {...rest}>
       <ScrollView
@@ -56,16 +92,16 @@ export function ScrollScreen({
         scrollEnabled={!chartScrubbing}
         contentContainerStyle={[
           {
-            paddingHorizontal: theme.spacing.lg,
-            paddingTop: theme.spacing.sm,
-            paddingBottom: bottomInset ? theme.spacing.colossal * 2 : theme.spacing.xxl,
+            paddingHorizontal: layout.gutter,
+            paddingTop: d.space.tight,
+            paddingBottom: bottomClearance,
           },
           contentContainerStyle,
         ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         refreshControl={refreshControl}>
-        {children}
+        <View style={column}>{children}</View>
       </ScrollView>
     </Screen>
   );
@@ -88,25 +124,37 @@ export function HeaderScrollScreen({
   refreshControl?: React.ReactElement<RefreshControlProps>;
 }) {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
+  const insets = useSafeAreaInsets();
   const chartScrubbing = useUiStore((state) => state.chartScrubbing);
+  const pathname = usePathname();
+  const column = useContentColumn();
+  const bottomClearance = bottomInset
+    ? shouldShowBottomNav(pathname)
+      ? BOTTOM_NAV_HEIGHT + d.space.section + Math.max(insets.bottom, 0)
+      : d.space.section
+    : d.space.section;
   return (
     <Screen padded={false} {...rest}>
-      <View style={{ paddingHorizontal: theme.spacing.lg }}>{header}</View>
+      <View style={{ paddingHorizontal: layout.gutter }}>
+        <View style={column}>{header}</View>
+      </View>
       <ScrollView
         style={{ flex: 1 }}
         scrollEnabled={!chartScrubbing}
         contentContainerStyle={[
           {
-            paddingHorizontal: theme.spacing.lg,
-            paddingTop: theme.spacing.sm,
-            paddingBottom: bottomInset ? theme.spacing.colossal * 2 : theme.spacing.xxl,
+            paddingHorizontal: layout.gutter,
+            paddingTop: d.space.tight,
+            paddingBottom: bottomClearance,
           },
           contentContainerStyle,
         ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         refreshControl={refreshControl}>
-        {children}
+        <View style={column}>{children}</View>
       </ScrollView>
     </Screen>
   );
@@ -114,6 +162,10 @@ export function HeaderScrollScreen({
 
 /* ---------------------------------- Card ---------------------------------- */
 
+/**
+ * Independent panel (§05): surface on canvas, radius 16/8, no shadow, no
+ * border stack. Focal hero content belongs in `MetricPanel` instead.
+ */
 export function Card({
   children,
   style,
@@ -124,26 +176,24 @@ export function Card({
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   padded?: boolean;
+  /** @deprecated elevation is reserved for transient overlays only. */
   elevation?: boolean;
-  /** M3 card styles: filled (default), elevated, outlined. */
   variant?: 'filled' | 'elevated' | 'outlined';
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
-  const resolved = variant ?? (elevation ? 'elevated' : 'filled');
-  const background =
-    resolved === 'filled' ? c.surfaceContainerHigh : resolved === 'elevated' ? c.surfaceContainerLow : c.surface;
+  const d = theme.design;
+  void elevation;
+  const outlined = variant === 'outlined';
   return (
     <View
       style={[
         {
-          backgroundColor: background,
-          borderRadius: theme.m3.shape.large,
-          borderWidth: resolved === 'outlined' ? 1 : 0,
-          borderColor: c.outlineVariant,
+          backgroundColor: outlined ? 'transparent' : d.color.surface,
+          borderRadius: d.shape.panel,
+          borderWidth: outlined ? 1 : 0,
+          borderColor: d.color.divider,
         },
-        padded ? { padding: theme.spacing.lg } : null,
-        resolved === 'elevated' ? theme.shadow('sm') : null,
+        padded ? { padding: d.space.block } : null,
         style,
       ]}>
       {children}
@@ -153,6 +203,10 @@ export function Card({
 
 /* -------------------------------- List group ------------------------------- */
 
+/**
+ * Plain grouped rows (§05, §08 Preferences): no enclosing card by default,
+ * sentence-case section title, hairline separators that add no vertical margin.
+ */
 export function ListGroup({
   children,
   title,
@@ -165,29 +219,23 @@ export function ListGroup({
   footer?: React.ReactNode;
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
   const items = React.Children.toArray(children).filter(Boolean);
   return (
     <View style={style}>
       {title ? (
-        <AppText variant="titleSmall" tone="muted" style={{ marginBottom: theme.spacing.sm, marginLeft: theme.spacing.xs }}>
+        <AppText variant="section" style={{ color: d.color.ink, marginBottom: d.space.related }}>
           {title}
         </AppText>
       ) : null}
-      <View
-        style={{
-          backgroundColor: c.surfaceContainerLow,
-          borderRadius: theme.m3.shape.large,
-          overflow: 'hidden',
-        }}>
+      <View>
         {items.map((child, index) => (
           <View key={index}>
             {index > 0 ? (
               <View
                 style={{
                   height: StyleSheet.hairlineWidth,
-                  backgroundColor: c.outlineVariant,
-                  marginLeft: theme.spacing.lg + 40,
+                  backgroundColor: d.color.divider,
                 }}
               />
             ) : null}
@@ -199,6 +247,8 @@ export function ListGroup({
     </View>
   );
 }
+
+/* --------------------------------- List row -------------------------------- */
 
 export interface ListRowProps {
   title: string;
@@ -241,47 +291,56 @@ export function ListRow({
   compact,
 }: ListRowProps) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
+  const iconInk = danger ? d.color.expense : (iconColor ?? iconTint ?? d.color.primary);
   const body = (
     <View
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        paddingHorizontal: theme.spacing.lg,
-        paddingVertical: compact ? theme.spacing.md : theme.spacing.lg - 2,
-        minHeight: compact ? 56 : 64,
+        gap: d.size.ledgerRowGap,
+        paddingVertical: compact ? d.space.related : d.space.item,
+        minHeight: subtitle ? (compact ? d.size.ledgerRowCompactTwoLine : d.size.ledgerRowTwoLine) : d.size.ledgerRowOneLine,
         opacity: disabled ? 0.38 : 1,
       }}>
       {icon ? (
         <View
           style={{
-            width: 40,
-            height: 40,
-            borderRadius: theme.m3.shape.full,
+            width: d.size.ledgerIcon,
+            height: d.size.ledgerIcon,
+            borderRadius: d.shape.categoryTile,
             alignItems: 'center',
             justifyContent: 'center',
-            backgroundColor: iconTile ? `${iconTint ?? iconColor ?? c.primary}22` : 'transparent',
+            backgroundColor: iconTile ? hexToRgba(iconInk, theme.mode === 'dark' ? 0.22 : 0.12) : 'transparent',
           }}>
-          <Ionicons name={icon} size={20} color={iconColor ?? iconTint ?? c.primary} />
+          <Ionicons name={icon} size={d.size.iconRow} color={iconInk} accessible={false} />
         </View>
       ) : null}
-      <View style={{ flex: 1, gap: 2 }}>
-        <AppText variant="bodyLarge" tone={titleTone} numberOfLines={1}>
+      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+        <AppText variant="row" tone={titleTone} numberOfLines={2} style={!titleTone ? { color: d.color.ink } : undefined}>
           {title}
         </AppText>
         {subtitle ? (
-          <AppText variant="bodyMedium" tone="muted" numberOfLines={1}>
+          <AppText variant="meta" tone="muted" numberOfLines={1}>
             {subtitle}
           </AppText>
         ) : null}
       </View>
       {value ?? null}
       {right ?? null}
-      {selected ? <Ionicons name="checkmark" size={20} color={c.primary} /> : null}
-      {chevron ? <Ionicons name="chevron-forward" size={18} color={c.onSurfaceVariant} /> : null}
+      {selected ? <Ionicons name="checkmark" size={d.size.iconRow} color={d.color.primary} /> : null}
+      {chevron ? <Ionicons name="chevron-forward" size={20} color={d.color.mutedInk} accessible={false} /> : null}
     </View>
   );
+
+  const accessibilityLabel = [
+    title,
+    subtitle,
+    typeof value === 'string' || typeof value === 'number' ? String(value) : null,
+    selected ? 'selected' : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   if (!onPress && !onLongPress) return body;
   return (
@@ -290,8 +349,9 @@ export function ListRow({
       onLongPress={onLongPress}
       disabled={disabled}
       accessibilityRole="button"
-      accessibilityLabel={title}
-      style={({ pressed }) => (pressed ? { backgroundColor: theme.colors.pressed } : null)}>
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ selected: Boolean(selected), disabled: Boolean(disabled) }}
+      style={({ pressed }) => (pressed ? { backgroundColor: d.color.pressed } : null)}>
       {body}
     </Pressable>
   );
@@ -311,17 +371,23 @@ export function SectionHeader({
   style?: StyleProp<ViewStyle>;
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
   return (
     <View
       style={[
-        { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: theme.spacing.sm },
+        { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related, marginBottom: d.space.related },
         style,
       ]}>
-      <AppText variant="titleSmall">{title}</AppText>
+      <AppText variant="section" style={{ color: d.color.ink, flex: 1 }}>
+        {title}
+      </AppText>
       {actionLabel && onAction ? (
-        <Pressable onPress={onAction} hitSlop={10}>
-          <AppText variant="labelLarge" style={{ color: c.primary }}>
+        <Pressable
+          onPress={onAction}
+          accessibilityRole="button"
+          accessibilityLabel={actionLabel}
+          style={{ minHeight: d.size.touchTarget, minWidth: d.size.touchTarget, alignItems: 'flex-end', justifyContent: 'center' }}>
+          <AppText variant="action" style={{ color: d.color.primary }}>
             {actionLabel}
           </AppText>
         </Pressable>
@@ -332,7 +398,7 @@ export function SectionHeader({
 
 export function Divider({ inset = 0, style }: { inset?: number; style?: StyleProp<ViewStyle> }) {
   const theme = useTheme();
-  return <View style={[{ height: StyleSheet.hairlineWidth, backgroundColor: theme.m3.color.outlineVariant, marginLeft: inset }, style]} />;
+  return <View style={[{ height: StyleSheet.hairlineWidth, backgroundColor: theme.design.color.divider, marginLeft: inset }, style]} />;
 }
 
 export function Row({
@@ -351,10 +417,12 @@ export function Row({
   wrap?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
+  const gaps = { xs: d.space.tight, sm: d.space.related, md: d.space.item, lg: d.space.block };
   return (
     <View
       style={[
-        { flexDirection: 'row', alignItems: align, justifyContent: justify, gap: theme.spacing[gap], flexWrap: wrap ? 'wrap' : 'nowrap' },
+        { flexDirection: 'row', alignItems: align, justifyContent: justify, gap: gaps[gap], flexWrap: wrap ? 'wrap' : 'nowrap' },
         style,
       ]}>
       {children}
@@ -364,13 +432,22 @@ export function Row({
 
 export function KeyValueRow({ label, value, tone }: { label: string; value: React.ReactNode; tone?: TextTone }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: theme.spacing.sm }}>
-      <AppText variant="body" tone="secondary">
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: d.space.item,
+        paddingVertical: d.space.item,
+        minHeight: d.size.touchTarget,
+      }}>
+      <AppText variant="body" tone="secondary" style={{ flexShrink: 1 }}>
         {label}
       </AppText>
       {typeof value === 'string' ? (
-        <AppText variant="numericBody" tone={tone}>
+        <AppText variant="money" tone={tone}>
           {value}
         </AppText>
       ) : (
@@ -400,35 +477,33 @@ export function ScreenHeader({
   hint?: { id: string; message: string };
 }) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
   return (
     <>
       <View
         style={{
           flexDirection: 'row',
           alignItems: 'center',
-          gap: theme.spacing.sm,
-          minHeight: theme.m3.size.appBar,
-          paddingTop: theme.spacing.sm,
-          paddingBottom: theme.spacing.md,
+          gap: d.space.related,
+          minHeight: d.size.appBar,
+          paddingBottom: d.space.related,
         }}>
         {showBack ? (
           <Pressable
             onPress={onBack ?? (() => routerBack())}
-            hitSlop={10}
             accessibilityRole="button"
             accessibilityLabel="Go back"
-            android_ripple={{ color: theme.colors.ripple, borderless: true }}
-            style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
-            <Ionicons name="arrow-back" size={24} color={c.onSurface} />
+            android_ripple={{ color: theme.design.color.ripple, borderless: true }}
+            style={{ width: d.size.touchTarget, height: d.size.touchTarget, alignItems: 'center', justifyContent: 'center' }}>
+            <Ionicons name="arrow-back" size={d.size.iconToolbar} color={d.color.ink} />
           </Pressable>
         ) : null}
         <View style={{ flex: 1, minWidth: 0 }}>
-          <AppText variant="titleLarge" numberOfLines={1}>
+          <AppText variant="title" numberOfLines={1} style={{ color: d.color.ink }}>
             {title}
           </AppText>
           {subtitle ? (
-            <AppText variant="bodyMedium" tone="muted" numberOfLines={1}>
+            <AppText variant="meta" tone="muted" numberOfLines={1}>
               {subtitle}
             </AppText>
           ) : null}
@@ -441,11 +516,8 @@ export function ScreenHeader({
   );
 }
 
-/** Router is imported lazily to keep this UI module free of navigation deps. */
+/** Deep links (and pages opened directly by URL) have no history entry to pop. */
 function routerBack() {
-  const { router } = require('expo-router') as typeof import('expo-router');
-  // Deep links (and pages opened directly by URL) have no history entry to pop,
-  // so fall back to the dashboard instead of doing nothing.
   if (router.canGoBack()) router.back();
   else router.replace('/');
 }

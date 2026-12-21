@@ -3,10 +3,13 @@ import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, IconName, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { Card, Divider, ScrollScreen, ScreenHeader, type IconName } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button } from '@/components/ui/controls';
+import { StatusLabel, type StatusTone } from '@/components/ui/primitives';
 import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
 import { PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
@@ -22,24 +25,33 @@ import {
   restoreInboxDismissals,
   snoozeInboxItem,
 } from '@/services/dismissals.service';
-import { countInboxItems, inboxSubtitle, INBOX_PRIORITY_LABELS, INBOX_PRIORITY_ORDER, type InboxActionKind, type InboxItem } from '@/utils/inbox';
+import {
+  countInboxItems,
+  inboxSubtitle,
+  INBOX_PRIORITY_LABELS,
+  INBOX_PRIORITY_ORDER,
+  type InboxActionKind,
+  type InboxItem,
+  type InboxPriority,
+} from '@/utils/inbox';
 
 /**
- * Financial Inbox — one place for everything that needs a decision, grouped by
- * how much it matters (Urgent → Action → Suggestion → Information). Clearing
- * an item always means fixing the underlying fact; ignoring is stored and can
- * be restored.
+ * Financial Inbox — DESIGN.md §08 Ledger template, grouped by urgency.
+ * Each item states what happened, why it matters and one clear next action.
+ * Dismissal hides the suggestion only; it is never ledger confirmation.
  */
 
-const PRIORITY_TONES: Record<string, { color: (theme: ReturnType<typeof useTheme>) => string; icon: string }> = {
-  urgent: { color: (theme) => theme.colors.negative, icon: 'alert-circle-outline' },
-  action: { color: (theme) => theme.colors.warning, icon: 'alert-outline' },
-  suggestion: { color: (theme) => theme.colors.accent.base, icon: 'bulb-outline' },
-  info: { color: (theme) => theme.colors.muted, icon: 'information-circle-outline' },
+const PRIORITY_TONES: Record<InboxPriority, StatusTone> = {
+  urgent: 'negative',
+  action: 'warning',
+  suggestion: 'primary',
+  info: 'neutral',
 };
 
 export default function FinancialInboxScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const [categoryPickerFor, setCategoryPickerFor] = useState<InboxItem | null>(null);
 
   const query = useQuery(async () => {
@@ -63,6 +75,15 @@ export default function FinancialInboxScreen() {
     query.refresh();
     dismissedQuery.refresh();
   };
+
+  const priorityColor = (priority: InboxPriority) =>
+    priority === 'urgent'
+      ? d.color.expense
+      : priority === 'action'
+        ? d.color.warning
+        : priority === 'suggestion'
+          ? d.color.primary
+          : d.color.mutedInk;
 
   const run = async (item: InboxItem, action: InboxActionKind) => {
     switch (action) {
@@ -113,7 +134,7 @@ export default function FinancialInboxScreen() {
   return (
     <ScrollScreen>
       <ScreenHeader
-        title="Financial Inbox"
+        title="Inbox"
         subtitle={inboxSubtitle(counts)}
         hint={{
           id: 'inbox',
@@ -133,12 +154,13 @@ export default function FinancialInboxScreen() {
         <ErrorBlock message={query.error.message} onRetry={query.refresh} />
       ) : items.length === 0 ? (
         <EmptyState
-          icon="checkmark-done-outline"
           title="Nothing needs attention"
           message="Duplicates, missing categories, detected subscriptions, upcoming bills and stale balances all land here the moment they need a decision."
+          actionLabel="Open records"
+          onAction={() => router.push('/(app)/transactions' as never)}
         />
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
+        <View style={{ gap: layout.sectionGap }}>
           {counts.urgent > 0 ? (
             <InfoBanner
               tone="warning"
@@ -146,79 +168,46 @@ export default function FinancialInboxScreen() {
             />
           ) : null}
 
-          {groups.map((group) => {
-            const tone = PRIORITY_TONES[group.priority]!;
-            return (
-              <View key={group.priority}>
-                <Row justify="space-between" style={{ marginBottom: theme.spacing.sm }}>
-                  <Row gap="sm">
-                    <Ionicons name={tone.icon as never} size={15} color={tone.color(theme)} />
-                    <AppText variant="label" tone="muted">
-                      {INBOX_PRIORITY_LABELS[group.priority].toUpperCase()}
-                    </AppText>
-                  </Row>
-                  <AppText variant="caption" tone="muted">
-                    {group.items.length}
-                  </AppText>
-                </Row>
-
-                <View style={{ gap: theme.spacing.md }}>
-                  {group.items.map((item) => (
-                    <Card key={item.id}>
-                      <Row justify="space-between" style={{ marginBottom: theme.spacing.md }}>
-                        <Row gap="sm" style={{ flex: 1 }}>
-                          <View
-                            style={{
-                              width: 34,
-                              height: 34,
-                              borderRadius: theme.radius.md,
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              backgroundColor: `${tone.color(theme)}22`,
-                            }}>
-                            <Ionicons name={item.icon as never} size={17} color={tone.color(theme)} />
-                          </View>
-                          <View style={{ flex: 1, gap: 2 }}>
-                            <AppText variant="bodyMedium" numberOfLines={1}>
-                              {item.title}
-                            </AppText>
-                            <AppText variant="caption" tone="muted" numberOfLines={2}>
-                              {item.detail}
-                            </AppText>
-                          </View>
-                        </Row>
-                        {item.amount !== null ? (
-                          <MoneyText amount={item.amount} variant="numericSmall" tone="auto" />
-                        ) : null}
-                      </Row>
-
-                      <Row gap="sm" wrap>
-                        {item.actions.map((action) => {
-                          const spec = ACTION_SPECS[action];
-                          return (
-                            <Button
-                              key={action}
-                              label={labelForAction(action, item)}
-                              size="sm"
-                              variant={spec.variant}
-                              onPress={() => void run(item, action)}
-                            />
-                          );
-                        })}
-                      </Row>
-                    </Card>
-                  ))}
-                </View>
+          {groups.map((group) => (
+            <View key={group.priority} style={{ gap: d.space.related }}>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: d.space.related,
+                }}>
+                <AppText variant="section" style={{ color: d.color.ink, flex: 1 }}>
+                  {INBOX_PRIORITY_LABELS[group.priority]}
+                </AppText>
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  {group.items.length}
+                </AppText>
               </View>
-            );
-          })}
+
+              <View>
+                {group.items.map((item, index) => (
+                  <React.Fragment key={item.id}>
+                    {index > 0 ? <Divider /> : null}
+                    <InboxItemRow
+                      item={item}
+                      color={priorityColor(item.priority)}
+                      onAction={(action) => void run(item, action)}
+                    />
+                  </React.Fragment>
+                ))}
+              </View>
+            </View>
+          ))}
 
           {(dismissedQuery.data ?? 0) > 0 ? (
             <Card>
-              <Row justify="space-between">
-                <View style={{ flex: 1, gap: 2 }}>
-                  <AppText variant="bodySmall">{dismissedQuery.data} ignored or snoozed</AppText>
-                  <AppText variant="caption" tone="muted">
+              <View style={{ gap: d.space.related }}>
+                <View style={{ gap: d.space.tight }}>
+                  <AppText variant="row" style={{ color: d.color.ink }}>
+                    {dismissedQuery.data} ignored or snoozed
+                  </AppText>
+                  <AppText variant="meta" style={{ color: d.color.mutedInk }}>
                     Ignored items come back if the underlying fact changes.
                   </AppText>
                 </View>
@@ -237,8 +226,9 @@ export default function FinancialInboxScreen() {
                     toast.show('Inbox restored');
                     refresh();
                   }}
+                  style={{ alignSelf: 'flex-start' }}
                 />
-              </Row>
+              </View>
             </Card>
           ) : null}
         </View>
@@ -268,6 +258,77 @@ export default function FinancialInboxScreen() {
         }}
       />
     </ScrollScreen>
+  );
+}
+
+/* --------------------------------- Inbox row -------------------------------- */
+
+function InboxItemRow({
+  item,
+  color,
+  onAction,
+}: {
+  item: InboxItem;
+  color: string;
+  onAction: (action: InboxActionKind) => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+
+  return (
+    <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: d.space.item }}>
+        <View
+          style={{
+            width: d.size.ledgerIcon,
+            height: d.size.ledgerIcon,
+            borderRadius: d.shape.categoryTile,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: hexToRgba(color, theme.mode === 'dark' ? 0.22 : 0.12),
+          }}>
+          <Ionicons name={item.icon as IconName} size={d.size.iconRow} color={color} accessible={false} />
+        </View>
+
+        <View style={{ flex: 1, minWidth: 0, gap: d.space.tight }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: d.space.related }}>
+            <AppText variant="row" style={{ color: d.color.ink, flexGrow: 1, flexBasis: 120, minWidth: 0 }}>
+              {item.title}
+            </AppText>
+            {item.amount !== null ? (
+              <MoneyText
+                amount={item.amount}
+                variant="money"
+                tone="auto"
+                style={{ marginLeft: 'auto', textAlign: 'right', flexShrink: 1 }}
+              />
+            ) : null}
+          </View>
+
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            {item.detail}
+          </AppText>
+
+          <StatusLabel label={INBOX_PRIORITY_LABELS[item.priority]} tone={PRIORITY_TONES[item.priority]} />
+        </View>
+      </View>
+
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
+        {item.actions.map((action) => {
+          const spec = ACTION_SPECS[action];
+          const label = labelForAction(action, item);
+          return (
+            <Button
+              key={action}
+              label={label}
+              variant={spec.variant}
+              onPress={() => onAction(action)}
+              accessibilityLabel={`${label}: ${item.title}`}
+            />
+          );
+        })}
+      </View>
+    </View>
   );
 }
 

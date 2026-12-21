@@ -8,12 +8,13 @@ import { Button } from '@/components/ui/controls';
 import { BottomSheet } from '@/components/ui/sheets';
 
 /**
- * Imperative confirmation sheet.
+ * Imperative confirmation sheet (DESIGN.md §07).
  *
  *   const ok = await confirm({ title: 'Delete transaction?', tone: 'danger' });
  *
  * Rendered once in the root layout so every screen gets consistent, safe
- * destructive actions.
+ * destructive actions. The caller names the affected object and supplies an
+ * explicit destructive verb; cancel is always the safe path.
  */
 
 export interface ConfirmOptions {
@@ -52,6 +53,7 @@ export function confirm(options: ConfirmOptions): Promise<boolean> {
 
 export function ConfirmHost() {
   const theme = useTheme();
+  const d = theme.design;
   const { visible, options, close } = useConfirmStore();
   // Keep options mounted during the closing animation.
   const [cached, setCached] = useState<ConfirmOptions | null>(null);
@@ -64,25 +66,27 @@ export function ConfirmHost() {
 
   return (
     <BottomSheet visible={visible} onClose={() => close(false)} maxHeightRatio={0.5}>
-      <View style={{ gap: theme.spacing.sm, paddingBottom: theme.spacing.sm }}>
-        <AppText variant="titleSmall">{current.title}</AppText>
+      <View style={{ gap: d.space.item, paddingBottom: d.space.related }} accessibilityRole="alert">
+        <AppText variant="title" style={{ color: d.color.ink }}>
+          {current.title}
+        </AppText>
         {current.message ? (
-          <AppText variant="bodySmall" tone="secondary">
+          <AppText variant="body" style={{ color: d.color.mutedInk }}>
             {current.message}
           </AppText>
         ) : null}
-        <View style={{ flexDirection: 'row', gap: theme.spacing.sm, marginTop: theme.spacing.lg }}>
+        <View style={{ flexDirection: 'row', gap: d.space.related, marginTop: d.space.item, flexWrap: 'wrap' }}>
           <Button
             label={current.cancelLabel ?? 'Cancel'}
             variant="secondary"
             onPress={() => close(false)}
-            style={{ flex: 1 }}
+            style={{ flexGrow: 1, flexBasis: 120 }}
           />
           <Button
             label={current.confirmLabel ?? 'Confirm'}
             variant={current.tone === 'danger' ? 'danger' : 'primary'}
             onPress={() => close(true)}
-            style={{ flex: 1 }}
+            style={{ flexGrow: 1, flexBasis: 120 }}
           />
         </View>
       </View>
@@ -103,13 +107,14 @@ export function PressableRow({
   style?: object;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
       style={({ pressed }) => [
         style,
-        pressed ? { backgroundColor: theme.colors.pressed, borderRadius: theme.radius.md } : null,
+        pressed ? { backgroundColor: d.color.pressed, borderRadius: d.shape.input } : null,
       ]}>
       {children}
     </Pressable>

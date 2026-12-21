@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 
@@ -12,7 +12,7 @@ import { describeAiError } from '@/ai/types';
 import { generateInsight, type AiFocus, type AiInsight } from '@/ai/features';
 
 /**
- * AI insight card for Home.
+ * AI insight card for Home (DESIGN.md §08/§11).
  *
  * Loads independently of the dashboard (the page never waits on the network),
  * runs at most once per app session unless refreshed, and degrades to a quiet
@@ -40,6 +40,7 @@ let sessionMemo: { key: string; state: InsightState } | null = null;
 
 export function AiInsightCard() {
   const theme = useTheme();
+  const d = theme.design;
   const ai = useSettingsStore((state) => state.ai);
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
   const currency = useSettingsStore((state) => state.general.currency);
@@ -97,15 +98,13 @@ export function AiInsightCard() {
   if (state.status === 'loading') {
     return (
       <Card>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-          <View style={[styles.badge, { backgroundColor: theme.m3.color.tertiaryContainer }]}>
-            <Ionicons name="sparkles-outline" size={14} color={theme.m3.color.onTertiaryContainer} />
-          </View>
-          <AppText variant="titleSmall" tone="muted">
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
+          <Ionicons name="sparkles-outline" size={d.size.iconInline} color={d.color.primary} accessible={false} />
+          <AppText variant="action" style={{ color: d.color.mutedInk }}>
             AI insight
           </AppText>
         </View>
-        <AppText variant="bodyMedium" tone="muted" style={{ marginTop: theme.spacing.md }}>
+        <AppText variant="body" style={{ color: d.color.mutedInk, marginTop: d.space.related }}>
           Reading your month…
         </AppText>
       </Card>
@@ -115,22 +114,29 @@ export function AiInsightCard() {
   if (state.status === 'error') {
     return (
       <Card>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-            <View style={[styles.badge, { backgroundColor: theme.m3.color.surfaceContainerHighest }]}>
-              <Ionicons name="sparkles-outline" size={14} color={theme.m3.color.onSurfaceVariant} />
-            </View>
-            <AppText variant="titleSmall" tone="muted">
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, flex: 1 }}>
+            <Ionicons name="sparkles-outline" size={d.size.iconInline} color={d.color.mutedInk} accessible={false} />
+            <AppText variant="action" style={{ color: d.color.mutedInk }}>
               AI insight
             </AppText>
           </View>
-          <Pressable onPress={() => void load(true)} hitSlop={10}>
-            <AppText variant="labelLarge" tone="accent">
+          <Pressable
+            onPress={() => void load(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Retry AI insight"
+            style={({ pressed }) => ({
+              minHeight: d.size.touchTarget,
+              justifyContent: 'center',
+              paddingHorizontal: d.space.related,
+              opacity: pressed ? 0.7 : 1,
+            })}>
+            <AppText variant="action" style={{ color: d.color.primary }}>
               Retry
             </AppText>
           </Pressable>
         </View>
-        <AppText variant="bodyMedium" tone="muted" style={{ marginTop: theme.spacing.md }}>
+        <AppText variant="body" style={{ color: d.color.mutedInk, marginTop: d.space.related }}>
           {state.message}
         </AppText>
       </Card>
@@ -140,60 +146,51 @@ export function AiInsightCard() {
   const { insight } = state;
   const tint =
     insight.severity === 'positive'
-      ? theme.m3.color.positive
+      ? d.color.income
       : insight.severity === 'warning'
-        ? theme.m3.color.warning
-        : theme.m3.color.tertiary;
+        ? d.color.warning
+        : d.color.primary;
   const link = insight.focus ? FOCUS_LINKS[insight.focus] : null;
 
   return (
     <Card>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-          <View style={[styles.badge, { backgroundColor: `${tint}22` }]}>
-            <Ionicons name="sparkles-outline" size={14} color={tint} />
-          </View>
-          <AppText variant="titleSmall" tone="muted">
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, flex: 1 }}>
+          <Ionicons name="sparkles-outline" size={d.size.iconInline} color={tint} accessible={false} />
+          <AppText variant="action" style={{ color: d.color.mutedInk }}>
             AI insight
           </AppText>
         </View>
-        <AppText variant="labelMedium" tone="muted">
-          {state.cached ? 'cached' : 'just now'}
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {state.cached ? 'Cached' : 'Just now'}
         </AppText>
       </View>
-      <AppText variant="titleMedium" style={{ marginTop: theme.spacing.md }}>
+      <AppText variant="section" style={{ color: d.color.ink, marginTop: d.space.related }}>
         {insight.title}
       </AppText>
-      <AppText variant="bodyMedium" tone="secondary" style={{ marginTop: theme.spacing.xs }}>
+      <AppText variant="body" style={{ color: d.color.mutedInk, marginTop: d.space.tight }}>
         {insight.summary}
       </AppText>
       {link ? (
         <Pressable
           onPress={() => router.push(link.href as never)}
+          accessibilityRole="button"
+          accessibilityLabel={link.label}
           style={({ pressed }) => ({
-            marginTop: theme.spacing.md,
+            marginTop: d.space.related,
+            minHeight: d.size.touchTarget,
             alignSelf: 'flex-start',
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 5,
+            gap: d.space.tight,
             opacity: pressed ? 0.7 : 1,
           })}>
-          <AppText variant="captionMedium" tone="accent">
+          <AppText variant="action" style={{ color: d.color.primary }}>
             {link.label}
           </AppText>
-          <Ionicons name="arrow-forward" size={13} color={theme.colors.accent.base} />
+          <Ionicons name="arrow-forward" size={d.size.iconInline} color={d.color.primary} />
         </Pressable>
       ) : null}
     </Card>
   );
 }
-
-const styles = StyleSheet.create({
-  badge: {
-    width: 24,
-    height: 24,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});

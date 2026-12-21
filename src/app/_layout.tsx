@@ -7,7 +7,8 @@ import * as SplashScreen from 'expo-splash-screen';
 import * as Notifications from 'expo-notifications';
 import { Stack, router, usePathname } from 'expo-router';
 import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
-import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
+import { useFonts } from 'expo-font';
+import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
 
 import { bootstrapApp } from '@/db/bootstrap';
 import { ThemeProvider, useTheme } from '@/theme/theme';
@@ -20,8 +21,10 @@ import { NotificationPanel } from '@/components/NotificationPanel';
 import { AndroidBackTrap } from '@/components/AndroidBackTrap';
 import { PhonePreviewFrame } from '@/components/PhonePreviewFrame';
 import { BottomNav } from '@/components/BottomNav';
-import { isPrimaryRoute } from '@/utils/routes';
+import { prefetchDrawerSummary } from '@/components/DrawerContent';
+import { shouldShowBottomNav } from '@/utils/routes';
 import { ToastHost } from '@/components/ui/feedback';
+import { useDbStore } from '@/stores/db.store';
 import { LockScreen } from '@/security/LockScreen';
 import { canUnlock } from '@/security/pin';
 import { useLockStore } from '@/stores/lock.store';
@@ -35,10 +38,10 @@ export default function RootLayout() {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [fontsLoaded, fontError] = useFonts({
-    Inter_400Regular,
-    Inter_500Medium,
-    Inter_600SemiBold,
-    Inter_700Bold,
+    Manrope_400Regular,
+    Manrope_500Medium,
+    Manrope_600SemiBold,
+    Manrope_700Bold,
   });
 
   useEffect(() => {
@@ -153,6 +156,7 @@ export default function RootLayout() {
                     <ConfirmHost />
                     {locked ? null : <RootNotificationPanel />}
                     {locked ? null : <GlobalDrawer />}
+                    {locked ? null : <DrawerSummaryPrefetcher />}
                   </>
                 ) : (
                   <BootScreen />
@@ -171,11 +175,25 @@ function ThemedStatusBar() {
   return <StatusBar style={theme.mode === 'dark' ? 'light' : 'dark'} />;
 }
 
-/** Global bottom navigation: only the four primary destinations own it. */
+/** Global bottom navigation: preserved on pushed screens; full-screen tasks cover it. */
 function RootBottomNav() {
   const pathname = usePathname();
-  if (!isPrimaryRoute(pathname)) return null;
+  if (!shouldShowBottomNav(pathname)) return null;
   return <BottomNav />;
+}
+
+/** Keeps the drawer's net-worth snapshot warm while the drawer is closed. */
+function DrawerSummaryPrefetcher() {
+  const revision = useDbStore((state) => state.revision);
+  const drawerOpen = useUiStore((state) => state.drawerOpen);
+  useEffect(() => {
+    if (drawerOpen) return;
+    const timer = setTimeout(() => {
+      prefetchDrawerSummary();
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [revision, drawerOpen]);
+  return null;
 }
 
 /** One notification sheet for the whole app, opened by any header bell. */
@@ -188,12 +206,13 @@ function RootNotificationPanel() {
 /** Branded loading screen shown while SQLite opens and settings hydrate. */
 function BootScreen() {
   const theme = useTheme();
+  const d = theme.design;
   const mark = theme.mode === 'dark' ? require('../../assets/images/logo-mark-dark.png') : require('../../assets/images/logo-mark-light.png');
   return (
-    <View style={[styles.centered, { backgroundColor: theme.colors.background }]}>
-      <Image source={mark} style={{ width: 84, height: 84 }} resizeMode="contain" />
-      <AppText variant="label" tone="muted" style={{ letterSpacing: 3 }}>
-        WALLNUT
+    <View style={[styles.centered, { backgroundColor: d.color.canvas }]}>
+      <Image source={mark} style={{ width: 72, height: 72 }} resizeMode="contain" />
+      <AppText variant="action" style={{ color: d.color.mutedInk }}>
+        Wallnut
       </AppText>
     </View>
   );
@@ -201,17 +220,26 @@ function BootScreen() {
 
 function BootError({ error, onRetry }: { error: Error; onRetry: () => void }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
-    <View style={[styles.centered, { backgroundColor: theme.colors.background, gap: theme.spacing.lg }]}>
-      <View style={[styles.bootMark, { backgroundColor: theme.colors.negativeSoft }]}>
-        <AppText variant="headline" style={{ color: theme.colors.negative }}>
+    <View style={[styles.centered, { backgroundColor: d.color.canvas, gap: d.space.block }]}>
+      <View
+        style={{
+          width: 48,
+          height: 48,
+          borderRadius: d.shape.panel,
+          backgroundColor: d.color.expenseSoft,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}>
+        <AppText variant="metric" style={{ color: d.color.expense }}>
           !
         </AppText>
       </View>
-      <AppText variant="title" style={{ textAlign: 'center' }}>
-        Wallnut couldn't start
+      <AppText variant="title" style={{ textAlign: 'center', color: d.color.ink }}>
+        Wallnut couldn’t start
       </AppText>
-      <AppText variant="bodySmall" tone="muted" style={{ textAlign: 'center', maxWidth: 300 }}>
+      <AppText variant="body" style={{ textAlign: 'center', maxWidth: 300, color: d.color.mutedInk }}>
         {error.message}
       </AppText>
       <Button label="Try again" onPress={onRetry} style={{ alignSelf: 'center', minWidth: 160 }} />

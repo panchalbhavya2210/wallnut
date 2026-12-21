@@ -3,23 +3,35 @@ import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, IconName, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { hexToRgba } from '@/theme/design';
+import { Divider, IconName, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, IconButton, ProgressBar } from '@/components/ui/controls';
-import { EmptyState, LoadingBlock } from '@/components/ui/feedback';
+import { MetricPanel } from '@/components/ui/primitives';
+import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
 import { AccountEditor } from '@/components/AccountEditor';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
-import { getAccountGroupsSummary, isInvestment, isLiability } from '@/services/accounts.service';
+import {
+  ACCOUNT_TYPE_LABELS,
+  getAccountGroupsSummary,
+  isInvestment,
+  isLiability,
+} from '@/services/accounts.service';
 import type { Account, AccountGroup } from '@/db/schema';
 
 /**
- * Accounts — net worth hero, then collapsible groups of account cards. Every
- * row leads to the account detail (balance history, reconcile, statements).
+ * Accounts — Overview template (DESIGN.md §08):
+ * canonical net worth focal panel with a plain breakdown → collapsible account
+ * groups (48 dp headers with totals) → plain account rows with signed balance
+ * and one thin utilisation track for cards → secondary Manage groups action.
  */
 export default function AccountsScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
   const [editing, setEditing] = useState<Account | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -62,94 +74,80 @@ export default function AccountsScreen() {
 
         {query.loading && !data ? (
           <LoadingBlock label="Loading accounts…" />
+        ) : query.error && !data ? (
+          <ErrorBlock message={query.error.message} onRetry={query.refresh} />
         ) : sections.length === 0 ? (
           <EmptyState
-            icon="wallet-outline"
             title="No accounts yet"
             message="Add your bank, cash, card or investment accounts. Balances are derived from your transactions."
             actionLabel="Add account"
             onAction={() => openEditor(null)}
           />
         ) : (
-          <View style={{ gap: theme.spacing.xl }}>
-            {/* Net worth hero — the filled anchor of the screen */}
-            <View
-              style={{
-                padding: theme.spacing.lg,
-                borderRadius: theme.m3.shape.extraLarge,
-                backgroundColor: theme.m3.color.primaryContainer,
-                gap: theme.spacing.md,
-              }}>
-              <View>
-                <AppText variant="labelMedium" style={{ color: theme.m3.color.onPrimaryContainer, opacity: 0.8 }}>
-                  Net worth
-                </AppText>
-                <AppText variant="headlineMedium" style={{ marginTop: 6, color: theme.m3.color.onPrimaryContainer }}>
-                  {money.format(data?.netWorth ?? 0)}
-                </AppText>
-              </View>
-              <View style={{ flexDirection: 'row', gap: theme.spacing.md }}>
-                <View style={{ flex: 1 }}>
-                  <AppText variant="labelSmall" style={{ color: theme.m3.color.onPrimaryContainer, opacity: 0.7 }}>
-                    Assets
-                  </AppText>
-                  <AppText variant="numericSmall" style={{ color: theme.m3.color.onPrimaryContainer }}>
-                    {money.format(data?.assetsTotal ?? 0, { compact: true })}
-                  </AppText>
+          <View style={{ gap: layout.sectionGap }}>
+            <MetricPanel
+              variant="focal"
+              label="Net worth"
+              value={
+                <MoneyText
+                  amount={data?.netWorth ?? 0}
+                  variant="display"
+                  tone="neutral"
+                  style={{ color: d.color.onFocal }}
+                />
+              }
+              qualifier="Assets · Liabilities · Spendable"
+              supporting={
+                <View style={{ gap: d.space.tight }}>
+                  <FocalBreakdownRow label="Assets" amount={data?.assetsTotal ?? 0} />
+                  <FocalBreakdownRow label="Liabilities" amount={data?.liabilitiesTotal ?? 0} />
+                  <FocalBreakdownRow label="Spendable" amount={data?.liquidTotal ?? 0} />
                 </View>
-                <View style={{ flex: 1 }}>
-                  <AppText variant="labelSmall" style={{ color: theme.m3.color.onPrimaryContainer, opacity: 0.7 }}>
-                    Liabilities
-                  </AppText>
-                  <AppText variant="numericSmall" style={{ color: theme.m3.color.onPrimaryContainer }}>
-                    {money.format(data?.liabilitiesTotal ?? 0, { compact: true })}
-                  </AppText>
-                </View>
-                <View style={{ flex: 1 }}>
-                  <AppText variant="labelSmall" style={{ color: theme.m3.color.onPrimaryContainer, opacity: 0.7 }}>
-                    Spendable
-                  </AppText>
-                  <AppText variant="numericSmall" style={{ color: theme.m3.color.onPrimaryContainer }}>
-                    {money.format(data?.liquidTotal ?? 0, { compact: true })}
-                  </AppText>
-                </View>
-              </View>
+              }
+            />
+
+            <View>
+              {sections.map((section, sectionIndex) => {
+                const isCollapsed = section.group ? collapsed[section.group.id] : false;
+                return (
+                  <View key={section.key} style={{ marginTop: sectionIndex > 0 ? layout.sectionGap - d.space.related : 0 }}>
+                    <GroupHeader
+                      name={section.group?.name ?? 'Ungrouped'}
+                      total={section.total}
+                      hidden={Boolean(section.group?.isHidden)}
+                      collapsible={Boolean(section.group)}
+                      collapsed={isCollapsed}
+                      onPress={() => {
+                        if (!section.group) return;
+                        const groupId = section.group.id;
+                        setCollapsed((current) => ({ ...current, [groupId]: !current[groupId] }));
+                      }}
+                    />
+                    {!isCollapsed ? (
+                      <View>
+                        {section.accounts.map((account, index) => (
+                          <React.Fragment key={account.id}>
+                            {index > 0 ? <Divider /> : null}
+                            <AccountRow
+                              account={account}
+                              onPress={() => router.push(`/account/${account.id}` as never)}
+                            />
+                          </React.Fragment>
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
             </View>
 
-            {sections.map((section) => {
-              const isCollapsed = section.group ? collapsed[section.group.id] : false;
-              return (
-                <View key={section.key}>
-                  <Pressable
-                    onPress={() =>
-                      section.group &&
-                      setCollapsed((current) => ({ ...current, [section.group!.id]: !current[section.group!.id] }))
-                    }
-                    style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: theme.spacing.sm, paddingVertical: 4 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-                      {section.group ? (
-                        <Ionicons name={isCollapsed ? 'chevron-forward' : 'chevron-down'} size={14} color={theme.colors.muted} />
-                      ) : null}
-                      <AppText variant="titleSmall" tone={section.group?.isHidden ? 'muted' : 'secondary'}>
-                        {section.group?.name ?? 'Ungrouped'}
-                      </AppText>
-                      {section.group?.isHidden ? <Ionicons name="eye-off-outline" size={13} color={theme.colors.muted} /> : null}
-                    </View>
-                    <MoneyText amount={section.total} variant="numericCaption" tone={section.total < 0 ? 'negative' : 'muted'} />
-                  </Pressable>
-
-                  {!isCollapsed ? (
-                    <View style={{ gap: theme.spacing.sm }}>
-                      {section.accounts.map((account) => (
-                        <AccountCard key={account.id} account={account} onPress={() => router.push(`/account/${account.id}` as never)} />
-                      ))}
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
-
-            <Button label="Manage groups" variant="secondary" icon="folder-outline" fullWidth onPress={() => router.push('/account-groups')} />
+            <Button
+              label="Manage groups"
+              variant="secondary"
+              icon="folder-outline"
+              fullWidth
+              onPress={() => router.push('/account-groups')}
+            />
           </View>
         )}
       </ScrollScreen>
@@ -159,8 +157,112 @@ export default function AccountsScreen() {
   );
 }
 
-function AccountCard({ account, onPress }: { account: Account; onPress: () => void }) {
+/* --------------------------- Focal breakdown rows -------------------------- */
+
+function FocalBreakdownRow({ label, amount }: { label: string; amount: number }) {
   const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: d.space.related,
+        paddingVertical: d.space.micro,
+      }}>
+      <AppText variant="body" style={{ color: d.color.onFocal }}>
+        {label}
+      </AppText>
+      <MoneyText
+        amount={amount}
+        variant="money"
+        tone="neutral"
+        style={{ color: d.color.onFocal, flexShrink: 0 }}
+      />
+    </View>
+  );
+}
+
+/* ------------------------------- Group header ------------------------------ */
+
+function GroupHeader({
+  name,
+  total,
+  hidden,
+  collapsible,
+  collapsed,
+  onPress,
+}: {
+  name: string;
+  total: number;
+  hidden: boolean;
+  collapsible: boolean;
+  collapsed: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  const money = useMoney();
+  const rowStyle = {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: d.space.related,
+    minHeight: d.size.touchTarget,
+    paddingVertical: d.space.tight,
+    paddingHorizontal: d.space.related,
+    marginHorizontal: -d.space.related,
+    borderRadius: d.shape.input,
+  };
+  const content = (
+    <>
+      {collapsible ? (
+        <Ionicons
+          name={collapsed ? 'chevron-forward' : 'chevron-down'}
+          size={d.size.iconRow}
+          color={d.color.mutedInk}
+          accessible={false}
+        />
+      ) : null}
+      <AppText
+        variant="section"
+        numberOfLines={2}
+        style={{ flex: 1, color: hidden ? d.color.mutedInk : d.color.ink }}>
+        {name}
+      </AppText>
+      {hidden ? (
+        <Ionicons name="eye-off-outline" size={d.size.iconInline} color={d.color.mutedInk} accessible={false} />
+      ) : null}
+      <MoneyText
+        amount={total}
+        variant="money"
+        tone={total < 0 ? 'negative' : 'muted'}
+        style={{ flexShrink: 0 }}
+      />
+    </>
+  );
+
+  if (!collapsible) {
+    return <View style={{ ...rowStyle, paddingHorizontal: 0, marginHorizontal: 0 }}>{content}</View>;
+  }
+
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${name}${hidden ? ', hidden' : ''}, total ${money.format(total)}`}
+      accessibilityState={{ expanded: !collapsed }}
+      style={({ pressed }) => ({ ...rowStyle, backgroundColor: pressed ? d.color.pressed : 'transparent' })}>
+      {content}
+    </Pressable>
+  );
+}
+
+/* ------------------------------- Account row ------------------------------- */
+
+function AccountRow({ account, onPress }: { account: Account; onPress: () => void }) {
+  const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const liability = isLiability(account.type);
   const investment = isInvestment(account.type);
@@ -185,73 +287,93 @@ function AccountCard({ account, onPress }: { account: Account; onPress: () => vo
                     ? 'shield-checkmark-outline'
                     : 'business-outline');
 
-  const typeLabel = account.type.replace('_', ' ');
   const cardUtilisation =
     account.type === 'credit_card' && account.creditLimit
       ? Math.abs(Math.min(0, account.currentBalance)) / account.creditLimit
       : null;
+  const utilisationPercent = cardUtilisation !== null ? cardUtilisation * 100 : null;
+
+  const detail =
+    investment && account.costBasis
+      ? `${money.format(account.currentBalance - account.costBasis, { sign: 'always' })} gain`
+      : cardUtilisation !== null
+        ? `${money.format(Math.max(0, (account.creditLimit ?? 0) - Math.abs(Math.min(0, account.currentBalance))), { compact: true })} available`
+        : null;
+
+  const subtitle = [
+    ACCOUNT_TYPE_LABELS[account.type],
+    account.institution || null,
+    detail,
+    account.isArchived ? 'archived' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const tint = account.color ?? d.color.primary;
+  const spokenBalance = money.hidden ? 'Amount hidden' : `balance ${money.format(account.currentBalance)}`;
 
   return (
     <Pressable
       onPress={onPress}
-      android_ripple={{ color: theme.colors.ripple }}
+      accessibilityRole="button"
+      accessibilityLabel={`${account.name}${account.isArchived ? ', archived' : ''}, ${subtitle}, ${spokenBalance}`}
+      accessibilityHint="Opens account details"
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        padding: theme.spacing.lg,
-        borderRadius: theme.m3.shape.large,
-        backgroundColor: theme.m3.color.surfaceContainerLow,
-        opacity: pressed ? 0.85 : account.isArchived ? 0.5 : 1,
+        gap: d.size.ledgerRowGap,
+        paddingVertical: d.space.item,
+        minHeight: d.size.ledgerRowTwoLine,
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
+        opacity: account.isArchived ? 0.62 : 1,
       })}>
       <View
         style={{
-          width: 40,
-          height: 40,
-          borderRadius: theme.m3.shape.full,
-          backgroundColor: `${account.color ?? theme.m3.color.primary}22`,
+          width: d.size.ledgerIcon,
+          height: d.size.ledgerIcon,
+          borderRadius: d.shape.categoryTile,
           alignItems: 'center',
           justifyContent: 'center',
+          backgroundColor: hexToRgba(tint, theme.mode === 'dark' ? 0.22 : 0.12),
         }}>
-        <Ionicons name={icon} size={20} color={account.color ?? theme.m3.color.primary} />
+        <Ionicons name={icon} size={d.size.iconRow} color={tint} accessible={false} />
       </View>
-      <View style={{ flex: 1, gap: 2 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <AppText variant="titleSmall" numberOfLines={1} style={{ flexShrink: 1 }}>
-            {account.name}
-          </AppText>
-          {account.isArchived ? (
-            <AppText variant="labelSmall" tone="muted">
-              archived
-            </AppText>
-          ) : null}
-        </View>
-        <AppText variant="bodyMedium" tone="muted" numberOfLines={1}>
-          {account.institution ? `${account.institution} · ` : ''}
-          {investment && account.costBasis
-            ? `${money.format(account.currentBalance - account.costBasis, { sign: 'always' })} gain`
-            : cardUtilisation !== null
-              ? `${money.format(Math.max(0, (account.creditLimit ?? 0) - Math.abs(Math.min(0, account.currentBalance))), { compact: true })} available`
-              : typeLabel}
+
+      <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+        <AppText
+          variant="row"
+          numberOfLines={2}
+          style={{ color: account.isArchived ? d.color.mutedInk : d.color.ink }}>
+          {account.name}
         </AppText>
-        {cardUtilisation !== null ? (
-          <View style={{ marginTop: 4 }}>
+        <AppText variant="meta" tone="muted" numberOfLines={2}>
+          {subtitle}
+        </AppText>
+        {utilisationPercent !== null ? (
+          <View style={{ gap: d.space.tight, marginTop: d.space.tight }}>
+            <AppText variant="meta" tone="muted">
+              {money.percent(utilisationPercent, 0)} of limit used
+            </AppText>
             <ProgressBar
-              progress={cardUtilisation * 100}
-              height={4}
-              color={cardUtilisation > 0.7 ? theme.m3.color.warning : theme.m3.color.primary}
+              progress={money.hidden ? 0 : utilisationPercent}
+              color={
+                utilisationPercent >= 100
+                  ? d.color.expense
+                  : utilisationPercent > 70
+                    ? d.color.warning
+                    : d.color.primary
+              }
             />
           </View>
         ) : null}
       </View>
-      <View style={{ alignItems: 'flex-end', gap: 2 }}>
-        <MoneyText
-          amount={account.currentBalance}
-          variant="numericBody"
-          tone={liability && account.currentBalance < 0 ? 'negative' : 'neutral'}
-        />
-        <Ionicons name="chevron-forward" size={16} color={theme.m3.color.onSurfaceVariant} />
-      </View>
+
+      <MoneyText
+        amount={account.currentBalance}
+        variant="money"
+        tone={liability && account.currentBalance < 0 ? 'negative' : 'neutral'}
+        style={{ flexShrink: 0 }}
+      />
     </Pressable>
   );
 }

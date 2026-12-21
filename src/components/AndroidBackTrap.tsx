@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { BackHandler, Platform } from 'react-native';
 import { router, usePathname } from 'expo-router';
 
@@ -33,7 +33,14 @@ export function AndroidBackTrap() {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       // The drawer and sheets register later, so they normally run first. This
       // guard covers the drawer's own handler ordering on some Expo versions.
-      if (useUiStore.getState().nativeDrawerOpen) return false;
+      const ui = useUiStore.getState();
+      if (ui.nativeDrawerOpen || ui.drawerOpen) return false;
+
+      // Selection mode is a layer above the route: exit it first.
+      if (ui.selectionMode) {
+        ui.clearSelection();
+        return true;
+      }
 
       if (HOME_ROUTES.has(pathname)) {
         const now = Date.now();

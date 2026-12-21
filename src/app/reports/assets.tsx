@@ -1,11 +1,14 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
-import { Card, KeyValueRow, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { Divider, IconName, KeyValueRow, ListGroup, ListRow, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { MetricPanel, PrivacyBoundary, Section } from '@/components/ui/primitives';
 import { AppText, MoneyText } from '@/components/ui/text';
-import { EmptyState, LoadingBlock } from '@/components/ui/feedback';
+import { EmptyState, ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
 import { DonutChart } from '@/components/charts';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
@@ -18,14 +21,17 @@ import {
 } from '@/services/accounts.service';
 import { getDebtOverview } from '@/services/debts.service';
 import { getNetWorthBreakdown } from '@/services/net-worth.service';
-import { formatPercent } from '@/utils/money';
+import { fromISODate } from '@/utils/date';
 
 /**
- * Assets report — what you own, split into spendable, invested and owed,
- * with investment performance and per-person receivables.
+ * Assets report — Analysis template (DESIGN.md §06/§08): composition total as
+ * the focal answer, then cash, investments (with dated valuations and signed
+ * gains/losses in words) and money owed to you.
  */
 export default function AssetsReportScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const money = useMoney();
 
   const query = useQuery(async () => {
@@ -51,189 +57,288 @@ export default function AssetsReportScreen() {
   const totalAssets = data?.breakdown.assets ?? 0;
 
   const slices = [
-    { id: 'liquid', label: 'Cash & bank', value: Math.max(0, liquidTotal), color: theme.colors.positive },
-    { id: 'investments', label: 'Investments', value: Math.max(0, investmentTotal), color: theme.colors.accent.base },
-    { id: 'receivables', label: 'Money owed to you', value: receivables, color: theme.colors.warning },
-    { id: 'insurance', label: 'Insurance', value: Math.max(0, insuranceTotal), color: '#6FB4FF' },
+    { id: 'liquid', label: 'Cash & bank', value: Math.max(0, liquidTotal), color: d.color.income },
+    { id: 'investments', label: 'Investments', value: Math.max(0, investmentTotal), color: d.color.primary },
+    { id: 'receivables', label: 'Money owed to you', value: receivables, color: d.color.warning },
+    { id: 'insurance', label: 'Insurance', value: Math.max(0, insuranceTotal), color: d.color.outline },
   ].filter((slice) => slice.value > 0);
+
+  const owingPeople = data?.debts.people.filter((person) => person.lentRemaining > 0) ?? [];
 
   return (
     <ScrollScreen>
       <ScreenHeader title="Assets report" subtitle="What you own and what it earns" />
 
-      {query.loading || !data ? (
+      {query.error && !data ? (
+        <ErrorBlock message={query.error.message} onRetry={query.refresh} />
+      ) : query.loading || !data ? (
         <LoadingBlock label="Collecting your assets…" />
       ) : accounts.length === 0 ? (
-        <EmptyState icon="pie-chart-outline" title="No accounts yet" message="Add accounts to see your asset composition." />
+        <EmptyState
+          title="No accounts yet"
+          message="Add accounts to see your asset composition."
+          actionLabel="Open accounts"
+          onAction={() => router.push('/accounts' as never)}
+        />
       ) : (
-        <View style={{ gap: theme.spacing.lg }}>
-          <Card>
-            <AppText variant="label" tone="muted">
-              TOTAL ASSETS
-            </AppText>
-            <AppText variant="numericLarge" style={{ marginTop: 6 }} tone="positive">
-              {money.format(totalAssets)}
-            </AppText>
-            {slices.length > 0 ? (
-              <View style={{ marginTop: theme.spacing.lg, alignItems: 'center' }}>
-                <DonutChart
-                  size={160}
-                  thickness={21}
-                  slices={slices}
-                  centerTop="Assets"
-                  centerBottom={money.format(totalAssets, { compact: true })}
-                />
-              </View>
-            ) : null}
-            <View style={{ marginTop: theme.spacing.lg }}>
-              <KeyValueRow label="Cash & bank" value={<MoneyText amount={liquidTotal} variant="numericBody" />} />
-              <KeyValueRow label="Investments" value={<MoneyText amount={investmentTotal} variant="numericBody" />} />
-              <KeyValueRow label="Money owed to you" value={<MoneyText amount={receivables} variant="numericBody" tone="positive" />} />
-              {insuranceTotal > 0 ? <KeyValueRow label="Insurance" value={<MoneyText amount={insuranceTotal} variant="numericBody" />} /> : null}
-            </View>
-          </Card>
+        <View style={{ gap: layout.sectionGap }}>
+          <MetricPanel
+            variant="focal"
+            label="Total assets"
+            value={
+              <MoneyText
+                amount={totalAssets}
+                variant="display"
+                tone="neutral"
+                style={{ color: d.color.onFocal }}
+                showSign={false}
+              />
+            }
+            qualifier="Cash and bank, investments, insurance and money owed to you."
+            supporting={
+              <AppText variant="body" style={{ color: d.color.onFocal }}>
+                {money.hidden
+                  ? 'Amounts hidden while privacy mode is on.'
+                  : 'Values use each account’s latest recorded balance or manual valuation.'}
+              </AppText>
+            }
+          />
 
-          <Card>
-            <AppText variant="label" tone="muted">
-              CASH &amp; BANK
-            </AppText>
+          <Section title="Composition">
+            <View style={{ gap: d.space.block }}>
+              {slices.length > 0 ? (
+                <PrivacyBoundary
+                  fallback={<AppText variant="meta" style={{ color: d.color.mutedInk }}>Amounts hidden</AppText>}>
+                  <View style={{ alignItems: 'center' }}>
+                    <DonutChart
+                      size={150}
+                      thickness={20}
+                      slices={slices}
+                      centerTop="Assets"
+                      centerBottom={money.format(totalAssets, { compact: true })}
+                    />
+                  </View>
+                </PrivacyBoundary>
+              ) : null}
+              <ListGroup>
+                <KeyValueRow
+                  label="Cash and bank"
+                  value={<MoneyText amount={liquidTotal} variant="money" tone="neutral" showSign={false} />}
+                />
+                <KeyValueRow
+                  label="Investments"
+                  value={<MoneyText amount={investmentTotal} variant="money" tone="neutral" showSign={false} />}
+                />
+                <KeyValueRow
+                  label="Money owed to you"
+                  value={<MoneyText amount={receivables} variant="money" tone="positive" showSign={false} />}
+                />
+                {insuranceTotal > 0 ? (
+                  <KeyValueRow
+                    label="Insurance"
+                    value={<MoneyText amount={insuranceTotal} variant="money" tone="neutral" showSign={false} />}
+                  />
+                ) : null}
+              </ListGroup>
+            </View>
+          </Section>
+
+          <Section
+            title="Cash and bank"
+            actionLabel="Open accounts"
+            onAction={() => router.push('/accounts' as never)}>
             {liquid.length === 0 ? (
-              <AppText variant="bodySmall" tone="muted" style={{ marginTop: theme.spacing.sm }}>
+              <AppText variant="body" style={{ color: d.color.mutedInk }}>
                 No spendable accounts.
               </AppText>
             ) : (
-              <View style={{ marginTop: theme.spacing.sm }}>
+              <ListGroup>
                 {liquid.map((account) => (
-                  <Pressable
+                  <ListRow
                     key={account.id}
+                    title={account.name}
+                    subtitle={`${ACCOUNT_TYPE_LABELS[account.type]}${account.institution ? ` · ${account.institution}` : ''}`}
+                    icon={(account.icon as IconName | null) ?? 'wallet-outline'}
+                    iconColor={account.color ?? d.color.income}
+                    value={<MoneyText amount={account.currentBalance} variant="money" tone="neutral" showSign={false} />}
+                    chevron
                     onPress={() => router.push(`/account/${account.id}` as never)}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md, paddingVertical: 10 }}>
-                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: account.color ?? theme.colors.positive }} />
-                    <View style={{ flex: 1 }}>
-                      <AppText variant="bodySmall" numberOfLines={1}>
-                        {account.name}
-                      </AppText>
-                      <AppText variant="caption" tone="muted">
-                        {ACCOUNT_TYPE_LABELS[account.type]}
-                        {account.institution ? ` · ${account.institution}` : ''}
-                      </AppText>
-                    </View>
-                    <MoneyText amount={account.currentBalance} variant="numericCaption" tone="neutral" />
-                  </Pressable>
+                  />
                 ))}
-              </View>
+              </ListGroup>
             )}
-          </Card>
+          </Section>
 
-          <Card>
-            <AppText variant="label" tone="muted">
-              INVESTMENTS
-            </AppText>
+          <Section title="Investments">
             {investments.length === 0 ? (
-              <AppText variant="bodySmall" tone="muted" style={{ marginTop: theme.spacing.sm }}>
+              <AppText variant="body" style={{ color: d.color.mutedInk }}>
                 No investment accounts. Add one to track value and gains here.
               </AppText>
             ) : (
-              <View style={{ marginTop: theme.spacing.sm }}>
-                {investments.map((account) => {
-                  const summary = investmentSummary(account);
-                  return (
-                    <Pressable
-                      key={account.id}
-                      onPress={() => router.push(`/account/${account.id}` as never)}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md, paddingVertical: 10 }}>
-                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: account.color ?? theme.colors.accent.base }} />
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <AppText variant="bodySmall" numberOfLines={1}>
-                          {account.name}
-                        </AppText>
-                        <AppText variant="caption" tone="muted">
-                          Invested {money.format(summary.invested, { compact: true })}
-                          {summary.gain !== 0 ? ` · ${money.format(summary.gain, { compact: true, sign: 'always' })}` : ''}
-                          {summary.lastValuationDate ? ` · valued ${summary.lastValuationDate}` : ''}
-                        </AppText>
-                      </View>
-                      <View style={{ alignItems: 'flex-end', gap: 2 }}>
-                        <MoneyText amount={summary.value} variant="numericCaption" tone="neutral" />
-                        {summary.gainPercent !== null ? (
-                          <AppText variant="caption" tone={summary.gainPercent >= 0 ? 'positive' : 'negative'}>
-                            {summary.gainPercent >= 0 ? '+' : '−'}
-                            {formatPercent(Math.abs(summary.gainPercent), 1)}
+              <View>
+                <ListGroup>
+                  {investments.map((account) => {
+                    const summary = investmentSummary(account);
+                    const parsedValuation = summary.lastValuationDate ? fromISODate(summary.lastValuationDate) : null;
+                    const valuationLabel = summary.lastValuationDate
+                      ? parsedValuation
+                        ? `Valued ${parsedValuation.toLocaleDateString(undefined, {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })}`
+                        : `Valued ${summary.lastValuationDate}`
+                      : 'Not yet valued';
+                    const gainTone =
+                      summary.gain > 0 ? d.color.income : summary.gain < 0 ? d.color.expense : d.color.mutedInk;
+                    const changePercent =
+                      summary.gainPercent !== null
+                        ? `${summary.gainPercent > 0 ? '+' : summary.gainPercent < 0 ? '−' : ''}${money.percent(
+                            Math.abs(summary.gainPercent),
+                            1,
+                          )}`
+                        : null;
+                    const spoken = money.hidden
+                      ? `${account.name}, amount hidden`
+                      : `${account.name}, value ${money.format(summary.value)}, invested ${money.format(
+                          summary.invested,
+                        )}, ${summary.gain > 0 ? 'gain' : summary.gain < 0 ? 'loss' : 'no change'}${
+                          summary.gain !== 0 ? ` ${money.format(Math.abs(summary.gain))}` : ''
+                        }, ${valuationLabel}`;
+                    return (
+                      <Pressable
+                        key={account.id}
+                        onPress={() => router.push(`/account/${account.id}` as never)}
+                        accessibilityRole="button"
+                        accessibilityLabel={spoken}
+                        style={({ pressed }) => ({
+                          flexDirection: 'row',
+                          alignItems: 'flex-start',
+                          gap: d.space.item,
+                          paddingVertical: d.space.item,
+                          minHeight: d.size.ledgerRowTwoLine,
+                          backgroundColor: pressed ? d.color.pressed : 'transparent',
+                        })}>
+                        <View
+                          style={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: 4,
+                            marginTop: d.space.related,
+                            backgroundColor: account.color ?? d.color.primary,
+                          }}
+                        />
+                        <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                          <AppText variant="row" numberOfLines={2} style={{ color: d.color.ink }}>
+                            {account.name}
                           </AppText>
-                        ) : null}
-                      </View>
-                    </Pressable>
-                  );
-                })}
+                          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                            Invested {money.format(summary.invested)}
+                          </AppText>
+                          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                            {valuationLabel}
+                          </AppText>
+                        </View>
+                        <View style={{ alignItems: 'flex-end', gap: d.space.micro }}>
+                          <MoneyText amount={summary.value} variant="money" tone="neutral" showSign={false} />
+                          {!money.hidden ? (
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                justifyContent: 'flex-end',
+                                gap: d.space.tight,
+                              }}>
+                              <AppText variant="meta" style={{ color: gainTone }}>
+                                {summary.gain > 0 ? 'Gain' : summary.gain < 0 ? 'Loss' : 'No change'}
+                              </AppText>
+                              {summary.gain !== 0 ? (
+                                <MoneyText amount={summary.gain} variant="money" tone="positive-negative" showSign />
+                              ) : null}
+                              {changePercent ? (
+                                <AppText variant="meta" style={{ color: gainTone }}>
+                                  {changePercent}
+                                </AppText>
+                              ) : null}
+                            </View>
+                          ) : null}
+                        </View>
+                        <Ionicons
+                          name="chevron-forward"
+                          size={d.size.iconRow}
+                          color={d.color.mutedInk}
+                          accessible={false}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </ListGroup>
+                {investmentTotal > 0 ? (
+                  <View>
+                    <Divider style={{ marginTop: d.space.related }} />
+                    <KeyValueRow
+                      label="Total invested value"
+                      value={
+                        <MoneyText amount={investmentTotal} variant="money" tone="neutral" showSign={false} />
+                      }
+                    />
+                  </View>
+                ) : null}
               </View>
             )}
-            {investmentTotal > 0 ? (
-              <View
-                style={{
-                  marginTop: theme.spacing.md,
-                  paddingTop: theme.spacing.md,
-                  borderTopWidth: StyleSheet.hairlineWidth,
-                  borderTopColor: theme.colors.border,
-                }}>
-                <Row justify="space-between">
-                  <AppText variant="bodyMedium">Total invested value</AppText>
-                  <MoneyText amount={investmentTotal} variant="numericBody" />
-                </Row>
-              </View>
-            ) : null}
-          </Card>
+          </Section>
 
-          <Card>
-            <AppText variant="label" tone="muted">
-              MONEY OWED TO YOU
-            </AppText>
-            {data.debts.people.filter((person) => person.lentRemaining > 0).length === 0 ? (
-              <AppText variant="bodySmall" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-                Nobody owes you right now.
-              </AppText>
-            ) : (
-              <View style={{ marginTop: theme.spacing.sm }}>
-                {data.debts.people
-                  .filter((person) => person.lentRemaining > 0)
-                  .map((person) => (
-                    <Pressable
+          <Section title="Money owed to you">
+            <View style={{ gap: d.space.related }}>
+              {owingPeople.length === 0 ? (
+                <AppText variant="body" style={{ color: d.color.mutedInk }}>
+                  Nobody owes you right now.
+                </AppText>
+              ) : (
+                <ListGroup>
+                  {owingPeople.map((person) => (
+                    <ListRow
                       key={person.person.id}
+                      title={person.person.name}
+                      subtitle={`${person.openCount} open item${person.openCount === 1 ? '' : 's'}`}
+                      value={
+                        <MoneyText amount={person.lentRemaining} variant="money" tone="positive" showSign={false} />
+                      }
+                      chevron
                       onPress={() => router.push(`/person/${person.person.id}` as never)}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md, paddingVertical: 10 }}>
-                      <View style={{ flex: 1 }}>
-                        <AppText variant="bodySmall">{person.person.name}</AppText>
-                        <AppText variant="caption" tone="muted">
-                          {person.openCount} open item{person.openCount === 1 ? '' : 's'}
-                        </AppText>
-                      </View>
-                      <MoneyText amount={person.lentRemaining} variant="numericCaption" tone="positive" />
-                    </Pressable>
+                    />
                   ))}
-              </View>
-            )}
-            <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-              Lending moves cash into a receivable — it is not spending, so it does not reduce your assets.
-            </AppText>
-          </Card>
+                </ListGroup>
+              )}
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Lending moves cash into a receivable — it is not spending, so it does not reduce your assets.
+              </AppText>
+            </View>
+          </Section>
 
-          <Card>
-            <AppText variant="label" tone="muted">
-              FOR CONTRAST · WHAT YOU OWE
-            </AppText>
-            <View style={{ marginTop: theme.spacing.sm }}>
-              <KeyValueRow label="Cards, loans & mortgages" value={<MoneyText amount={data.breakdown.accountsLiabilities} variant="numericBody" tone="negative" />} />
-              <KeyValueRow label="Money you owe people" value={<MoneyText amount={-data.breakdown.payables} variant="numericBody" tone="negative" />} />
+          <Section title="What you owe">
+            <ListGroup>
+              <KeyValueRow
+                label="Cards, loans & mortgages"
+                value={<MoneyText amount={data.breakdown.accountsLiabilities} variant="money" tone="negative" />}
+              />
+              <KeyValueRow
+                label="Money you owe people"
+                value={<MoneyText amount={-data.breakdown.payables} variant="money" tone="negative" />}
+              />
               <KeyValueRow
                 label="Total liabilities"
-                value={<MoneyText amount={data.breakdown.liabilities} variant="numericBody" tone="negative" />}
+                value={<MoneyText amount={data.breakdown.liabilities} variant="money" tone="negative" />}
               />
-              <KeyValueRow label="Net worth" value={<MoneyText amount={data.breakdown.netWorth} variant="numericBody" tone="positive-negative" showSign />} />
-            </View>
-          </Card>
+              <KeyValueRow
+                label="Net worth"
+                value={<MoneyText amount={data.breakdown.netWorth} variant="money" tone="positive-negative" showSign />}
+              />
+            </ListGroup>
+          </Section>
         </View>
       )}
     </ScrollScreen>
   );
 }
-
-export const AssetsReportStyles = StyleSheet.create({ hidden: { display: 'none' } });

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Calendar, type CalendarProps, type DateData } from 'react-native-calendars';
 
@@ -30,28 +30,28 @@ export interface CalendarDayComponentProps {
 }
 
 export function calendarTheme(theme: Theme): NonNullable<CalendarProps['theme']> {
-  const { typography } = theme;
-  const c = theme.m3.color;
+  const { design } = theme;
+  const c = design.color;
   return {
-    backgroundColor: c.surfaceContainerLow,
-    calendarBackground: c.surfaceContainerLow,
-    textSectionTitleColor: c.onSurfaceVariant,
+    backgroundColor: c.surface,
+    calendarBackground: c.surface,
+    textSectionTitleColor: c.mutedInk,
     textSectionTitleDisabledColor: c.outline,
     selectedDayBackgroundColor: c.primary,
     selectedDayTextColor: c.onPrimary,
     todayTextColor: c.primary,
     todayBackgroundColor: 'transparent',
-    dayTextColor: c.onSurface,
+    dayTextColor: c.ink,
     textDisabledColor: c.outline,
     textInactiveColor: c.outline,
-    monthTextColor: c.onSurface,
-    textMonthFontFamily: typography.titleMedium.fontFamily,
-    textMonthFontSize: 16,
-    textMonthFontWeight: '600',
-    textDayFontFamily: typography.bodyLarge.fontFamily,
-    textDayHeaderFontFamily: typography.labelMedium.fontFamily,
-    textDayFontSize: 14,
-    textDayHeaderFontSize: 12,
+    monthTextColor: c.ink,
+    textMonthFontFamily: design.type.title.fontFamily,
+    textMonthFontSize: design.type.title.fontSize,
+    textMonthFontWeight: '700',
+    textDayFontFamily: design.type.body.fontFamily,
+    textDayHeaderFontFamily: design.type.caption.fontFamily,
+    textDayFontSize: design.type.body.fontSize,
+    textDayHeaderFontSize: design.type.caption.fontSize,
     arrowColor: c.primary,
     disabledArrowColor: c.outline,
     dotColor: c.primary,
@@ -68,7 +68,10 @@ export function AppCalendar({ style, firstDay = 1, theme: overrides, ...props }:
       enableSwipeMonths
       hideExtraDays
       theme={{ ...calendarTheme(theme), ...overrides }}
-      style={[{ borderRadius: theme.m3.shape.large, overflow: 'hidden' }, style] as StyleProp<ViewStyle>}
+      style={[
+        { borderRadius: theme.design.shape.panel, overflow: 'hidden' },
+        style,
+      ] as StyleProp<ViewStyle>}
       {...props}
     />
   );
@@ -81,7 +84,8 @@ export function AppCalendar({ style, firstDay = 1, theme: overrides, ...props }:
 export function PickerDayCell({ date, state, marking, onPress, onLongPress }: CalendarDayComponentProps) {
   const theme = useTheme();
   if (!date) return <View style={{ flex: 1 }} />;
-  const c = theme.m3.color;
+  const d = theme.design;
+  const c = d.color;
   const selected = Boolean(marking?.selected) || state === 'selected';
   const today = state === 'today';
   const disabled = state === 'disabled';
@@ -92,7 +96,7 @@ export function PickerDayCell({ date, state, marking, onPress, onLongPress }: Ca
       ? c.outline
       : today
         ? c.primary
-        : c.onSurface;
+        : c.ink;
 
   return (
     <Pressable
@@ -103,21 +107,21 @@ export function PickerDayCell({ date, state, marking, onPress, onLongPress }: Ca
       accessibilityLabel={date.dateString}
       accessibilityState={{ selected, disabled }}
       style={[
-        { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 4 },
+        { flex: 1, minHeight: d.size.touchTarget, alignItems: 'center', justifyContent: 'center' },
         Platform.OS === 'web' ? ({ outlineWidth: 0, outlineColor: 'transparent' } as ViewStyle) : null,
       ]}>
       <View
         style={{
-          width: 40,
-          height: 40,
-          borderRadius: theme.m3.shape.full,
+          width: 36,
+          height: 36,
+          borderRadius: d.shape.chip,
           alignItems: 'center',
           justifyContent: 'center',
           backgroundColor: selected ? c.primary : 'transparent',
           borderWidth: today && !selected ? 1 : 0,
           borderColor: c.primary,
         }}>
-        <AppText variant="bodyMedium" style={{ color: textColor }}>
+        <AppText variant="body" style={{ color: textColor }}>
           {date.day}
         </AppText>
       </View>
@@ -126,95 +130,96 @@ export function PickerDayCell({ date, state, marking, onPress, onLongPress }: Ca
 }
 
 export interface LedgerDayCellProps extends CalendarDayComponentProps {
-  /** Money rolled up for the day (signed minor units, formatted by the caller). */
-  renderFooter?: (date: DateData) => React.ReactNode;
-  highlighted?: boolean;
-  intensity?: number;
+  /**
+   * Up to three activity dots, one per activity type (income, spending,
+   * scheduled). Amounts are never squeezed into date cells (§08).
+   */
+  dots?: { color: string; label?: string }[];
 }
 
-/** Day cell for the cash-flow calendar: an amount line under the day number. */
+/** Day cell for the cash-flow calendar: selected/today ring plus up to 3 dots. */
 export function LedgerDayCell({
   date,
   state,
   marking,
   onPress,
   onLongPress,
-  renderFooter,
-  highlighted,
-  intensity = 0,
+  dots = [],
 }: LedgerDayCellProps) {
   const theme = useTheme();
   if (!date) return <View style={{ flex: 1 }} />;
-  const c = theme.m3.color;
-  const selected = Boolean(marking?.selected);
+  const d = theme.design;
+  const c = d.color;
+  const selected = Boolean(marking?.selected) || state === 'selected';
   const today = state === 'today';
-  const inactive = state === 'inactive';
+  const inactive = state === 'inactive' || state === 'disabled';
+  const visibleDots = dots.slice(0, 3);
 
   return (
     <Pressable
       onPress={() => onPress?.(date)}
       onLongPress={() => onLongPress?.(date)}
       accessibilityRole="button"
-      accessibilityLabel={date.dateString}
+      accessibilityLabel={
+        visibleDots.length > 0
+          ? `${date.dateString}, ${visibleDots.map((dot) => dot.label).filter(Boolean).join(', ')}`
+          : date.dateString
+      }
       accessibilityState={{ selected }}
       style={[
-        { flex: 1, padding: 2 },
+        { flex: 1, minHeight: d.size.touchTarget, alignItems: 'center', justifyContent: 'center', paddingVertical: d.space.tight },
         Platform.OS === 'web' ? ({ outlineWidth: 0, outlineColor: 'transparent' } as ViewStyle) : null,
       ]}>
       <View
         style={{
-          flex: 1,
-          minHeight: 64,
-          borderRadius: theme.m3.shape.medium,
-          paddingHorizontal: 5,
-          paddingVertical: 4,
-          gap: 1,
-          backgroundColor: selected
-            ? c.primaryContainer
-            : highlighted
-              ? c.surfaceContainerHigh
-              : 'transparent',
+          minWidth: 34,
+          minHeight: 34,
+          paddingHorizontal: 4,
+          paddingVertical: 2,
+          borderRadius: d.shape.chip,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: selected ? c.primary : 'transparent',
           borderWidth: today && !selected ? 1 : 0,
           borderColor: c.primary,
           opacity: inactive ? 0.38 : 1,
         }}>
         <AppText
-          variant="labelMedium"
-          style={{
-            color: selected ? c.onPrimaryContainer : today ? c.primary : c.onSurface,
-            fontSize: 11.5,
-            lineHeight: 14,
-          }}>
+          variant="action"
+          style={{ color: selected ? c.onPrimary : today ? c.primary : c.ink }}>
           {date.day}
         </AppText>
-        {renderFooter ? renderFooter(date) : null}
-        {intensity > 0 ? (
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, height: 6, marginTop: d.space.micro }}>
+        {visibleDots.map((dot, index) => (
           <View
-            style={{
-              height: 2.5,
-              width: 14,
-              borderRadius: 2,
-              backgroundColor: selected ? c.onPrimaryContainer : c.primary,
-              opacity: Math.min(1, 0.3 + intensity * 0.7),
-            }}
+            key={index}
+            style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: dot.color }}
           />
-        ) : null}
+        ))}
       </View>
     </Pressable>
   );
 }
 
-/** Month/period chevrons matching the app's icon buttons. */
+/** Month chevron button with a 48 dp touch target. */
 export function CalendarArrow({ direction, onPress, color }: { direction: 'left' | 'right'; onPress?: () => void; color?: string }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <Pressable
       onPress={onPress}
-      hitSlop={10}
       accessibilityRole="button"
       accessibilityLabel={direction === 'left' ? 'Previous month' : 'Next month'}
-      style={{ padding: theme.spacing.sm }}>
-      <Ionicons name={direction === 'left' ? 'chevron-back' : 'chevron-forward'} size={18} color={color ?? theme.colors.text} />
+      style={({ pressed }) => ({
+        width: d.size.touchTarget,
+        height: d.size.touchTarget,
+        borderRadius: d.shape.input,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
+      })}>
+      <Ionicons name={direction === 'left' ? 'chevron-back' : 'chevron-forward'} size={d.size.iconToolbar} color={color ?? d.color.ink} />
     </Pressable>
   );
 }

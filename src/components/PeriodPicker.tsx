@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/theme/theme';
 import { AppText } from './ui/text';
 import { BottomSheet, DatePickerSheet } from './ui/sheets';
-import { Button, Chip, SegmentedControl } from './ui/controls';
+import { Button, Chip } from './ui/controls';
 import { Row } from './ui/layout';
 import {
   PERIOD_LABELS,
@@ -46,12 +46,13 @@ export function PeriodChips({
   style?: object;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
       style={style}
-      contentContainerStyle={{ gap: theme.spacing.sm, paddingRight: theme.spacing.lg }}>
+      contentContainerStyle={{ gap: d.size.chipGap }}>
       {options.map((option) => (
         <Chip
           key={option}
@@ -113,6 +114,7 @@ export function PeriodSheet({
   allowCustom?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [customFrom, setCustomFrom] = useState(() => new Date());
   const [customTo, setCustomTo] = useState(() => new Date());
   const options = allowCustom ? [...PERIOD_OPTIONS, 'custom' as PeriodPreset] : PERIOD_OPTIONS;
@@ -128,13 +130,16 @@ export function PeriodSheet({
 
   return (
     <BottomSheet visible={visible} onClose={onClose} title="Period">
-      <View style={{ gap: theme.spacing.lg }}>
+      <View style={{ gap: d.space.section }}>
         {options.map((option) => {
           const range = option === 'custom' ? null : getPeriodRange(option, { monthStartDay });
           const selected = option === value;
           return (
             <Pressable
               key={option}
+              accessibilityRole="button"
+              accessibilityLabel={PERIOD_LABELS[option]}
+              accessibilityState={{ selected }}
               onPress={() => {
                 onChange(option);
                 if (option !== 'custom') onClose();
@@ -143,35 +148,32 @@ export function PeriodSheet({
                 flexDirection: 'row',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                paddingVertical: theme.spacing.md,
-                paddingHorizontal: theme.spacing.md,
-                borderRadius: theme.m3.shape.medium,
-                backgroundColor: selected
-                  ? theme.m3.color.secondaryContainer
-                  : pressed
-                    ? theme.colors.pressed
-                    : 'transparent',
+                minHeight: d.size.touchTarget,
+                paddingVertical: d.space.item,
+                paddingHorizontal: d.space.related,
+                borderRadius: d.shape.input,
+                backgroundColor: selected ? d.color.focal : pressed ? d.color.pressed : 'transparent',
               })}>
-              <View style={{ gap: 2 }}>
-                <AppText variant="bodyLarge" style={selected ? { color: theme.m3.color.onSecondaryContainer } : undefined}>
+              <View style={{ gap: d.space.micro }}>
+                <AppText variant="row" style={selected ? { color: d.color.onFocal } : { color: d.color.ink }}>
                   {PERIOD_LABELS[option]}
                 </AppText>
                 {range ? (
-                  <AppText variant="bodyMedium" tone="muted">
+                  <AppText variant="meta" style={{ color: selected ? d.color.onFocal : d.color.mutedInk }}>
                     {formatMonthYear(range.start)} – {formatMonthYear(range.end)}
                   </AppText>
                 ) : null}
               </View>
-              {selected ? <Ionicons name="checkmark" size={20} color={theme.m3.color.onSecondaryContainer} /> : null}
+              {selected ? <Ionicons name="checkmark" size={d.size.iconRow} color={d.color.onFocal} /> : null}
             </Pressable>
           );
         })}
         {value === 'custom' ? (
-          <View style={{ gap: theme.spacing.sm }}>
-            <AppText variant="caption" tone="muted">
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="meta" tone="muted">
               Custom ranges use the filters in Transactions for precision. Showing the last {dayCount} days for now.
             </AppText>
-            <AppText variant="bodySmall" tone="secondary">
+            <AppText variant="meta" tone="secondary">
               {toISODate(preview.start)} → {toISODate(preview.end)}
             </AppText>
           </View>
@@ -209,23 +211,28 @@ export function CompactPeriodSheet({
   onGroupingChange: (grouping: RecordsGrouping) => void;
 }) {
   const theme = useTheme();
-  const segmentedValue = RECORDS_PERIOD_OPTIONS.includes(value) ? value : RECORDS_EXTRA_PERIODS.includes(value) ? value : '30d';
+  const d = theme.design;
   const range = useMemo(() => getPeriodRange(value, { monthStartDay }), [value, monthStartDay]);
   const days = useMemo(() => eachDayInRange(range).length, [range]);
 
   return (
     <BottomSheet visible={visible} onClose={onClose} title="Records">
-      <View style={{ gap: theme.spacing.lg }}>
-        <SegmentedControl
-          options={RECORDS_PERIOD_OPTIONS.map((preset) => ({ value: preset, label: shortPeriodLabel(preset) }))}
-          value={segmentedValue}
-          onChange={(preset) => {
-            onChange(preset);
-            onClose();
-          }}
-        />
+      <View style={{ gap: d.space.section }}>
+        <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
+          {RECORDS_PERIOD_OPTIONS.map((preset) => (
+            <Chip
+              key={preset}
+              label={shortPeriodLabel(preset)}
+              selected={value === preset}
+              onPress={() => {
+                onChange(preset);
+                onClose();
+              }}
+            />
+          ))}
+        </View>
 
-        <View style={{ flexDirection: 'row', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+        <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
           {RECORDS_EXTRA_PERIODS.map((preset) => (
             <Chip
               key={preset}
@@ -244,36 +251,38 @@ export function CompactPeriodSheet({
             flexDirection: 'row',
             justifyContent: 'space-between',
             alignItems: 'center',
-            paddingVertical: theme.spacing.md,
+            paddingVertical: d.space.item,
             borderTopWidth: StyleSheet.hairlineWidth,
             borderBottomWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
+            borderColor: d.color.divider,
           }}>
-          <View style={{ gap: 2 }}>
-            <AppText variant="captionMedium" tone="secondary">
+          <View style={{ gap: d.space.micro, flex: 1 }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
               {PERIOD_LABELS[value]}
             </AppText>
-            <AppText variant="caption" tone="muted">
+            <AppText variant="meta" tone="muted">
               {formatDayMonth(range.start)} – {formatDayMonth(range.end)} · {days} day{days === 1 ? '' : 's'}
             </AppText>
           </View>
-          <AppText variant="caption" tone="muted">
+          <AppText variant="meta" tone="muted">
             {groupingLabel(resolveRecordsGrouping(value, grouping))}
           </AppText>
         </View>
 
-        <View style={{ gap: theme.spacing.sm }}>
-          <AppText variant="captionMedium" tone="secondary">
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
             Group by
           </AppText>
-          <SegmentedControl
-            options={(['auto', 'day', 'week', 'month'] as RecordsGrouping[]).map((option) => ({
-              value: option,
-              label: RECORDS_GROUPING_LABELS[option],
-            }))}
-            value={grouping}
-            onChange={onGroupingChange}
-          />
+          <View style={{ flexDirection: 'row', gap: d.size.chipGap, flexWrap: 'wrap' }}>
+            {(['auto', 'day', 'week', 'month'] as RecordsGrouping[]).map((option) => (
+              <Chip
+                key={option}
+                label={RECORDS_GROUPING_LABELS[option]}
+                selected={grouping === option}
+                onPress={() => onGroupingChange(option)}
+              />
+            ))}
+          </View>
         </View>
       </View>
     </BottomSheet>
@@ -299,6 +308,7 @@ function groupingLabel(grouping: 'day' | 'week' | 'month'): string {
   onApply: (range: DateRange) => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [from, setFrom] = useState<Date>(() => value?.start ?? subDays(new Date(), 29));
   const [to, setTo] = useState<Date>(() => value?.end ?? new Date());
   const [picker, setPicker] = useState<'none' | 'from' | 'to'>('none');
@@ -338,8 +348,8 @@ function groupingLabel(grouping: 'day' | 'week' | 'month'): string {
           }}
         />
       }>
-      <View style={{ gap: theme.spacing.lg }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: theme.spacing.sm }}>
+      <View style={{ gap: d.space.section }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: d.size.chipGap }}>
           {quick.map((entry) => (
             <Chip
               key={entry.label}
@@ -354,53 +364,45 @@ function groupingLabel(grouping: 'day' | 'week' | 'month'): string {
         </ScrollView>
 
         <Row gap="sm">
-          <Pressable
-            onPress={() => setPicker('from')}
-            style={({ pressed }) => ({
-              flex: 1,
-              gap: 2,
-              paddingHorizontal: theme.spacing.md,
-              paddingVertical: theme.spacing.md,
-              borderTopLeftRadius: theme.m3.shape.extraSmall,
-              borderTopRightRadius: theme.m3.shape.extraSmall,
-              borderBottomWidth: 1,
-              borderBottomColor: theme.m3.color.onSurfaceVariant,
-              backgroundColor: theme.m3.color.surfaceContainerHighest,
-              opacity: pressed ? 0.8 : 1,
-            })}>
-            <AppText variant="labelMedium" tone="muted">
-              From
-            </AppText>
-            <AppText variant="bodyLarge">{toISODate(from)}</AppText>
-          </Pressable>
-          <Pressable
-            onPress={() => setPicker('to')}
-            style={({ pressed }) => ({
-              flex: 1,
-              gap: 2,
-              paddingHorizontal: theme.spacing.md,
-              paddingVertical: theme.spacing.md,
-              borderTopLeftRadius: theme.m3.shape.extraSmall,
-              borderTopRightRadius: theme.m3.shape.extraSmall,
-              borderBottomWidth: 1,
-              borderBottomColor: theme.m3.color.onSurfaceVariant,
-              backgroundColor: theme.m3.color.surfaceContainerHighest,
-              opacity: pressed ? 0.8 : 1,
-            })}>
-            <AppText variant="labelMedium" tone="muted">
-              To
-            </AppText>
-            <AppText variant="bodyLarge">{toISODate(to)}</AppText>
-          </Pressable>
+          {([
+            { label: 'From', date: from, open: () => setPicker('from') },
+            { label: 'To', date: to, open: () => setPicker('to') },
+          ] as const).map((entry) => (
+            <Pressable
+              key={entry.label}
+              onPress={entry.open}
+              accessibilityRole="button"
+              accessibilityLabel={`${entry.label}: ${toISODate(entry.date)}`}
+              style={({ pressed }) => ({
+                flex: 1,
+                gap: d.space.micro,
+                minHeight: d.size.field,
+                justifyContent: 'center',
+                paddingHorizontal: d.size.fieldHorizontalInset,
+                paddingVertical: d.space.item,
+                borderRadius: d.shape.input,
+                borderWidth: 1,
+                borderColor: d.color.outline,
+                backgroundColor: d.color.mutedSurface,
+                opacity: pressed ? 0.8 : 1,
+              })}>
+              <AppText variant="meta" tone="muted">
+                {entry.label}
+              </AppText>
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                {toISODate(entry.date)}
+              </AppText>
+            </Pressable>
+          ))}
         </Row>
 
         {invalid ? (
-          <AppText variant="caption" tone="negative">
+          <AppText variant="meta" tone="negative">
             The start date must be on or before the end date.
           </AppText>
         ) : null}
 
-        <AppText variant="caption" tone="muted">
+        <AppText variant="meta" tone="muted">
           Charts, categories and totals on this screen follow the range until you pick another period.
         </AppText>
       </View>
@@ -438,6 +440,7 @@ export function PeriodPill({
   appearance?: 'surface' | 'onDark';
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const [open, setOpen] = useState(false);
   const onDark = appearance === 'onDark';
   return (
@@ -449,23 +452,23 @@ export function PeriodPill({
         style={({ pressed }) => ({
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 5,
-          paddingHorizontal: theme.spacing.md,
-          height: 32,
-          borderRadius: theme.m3.shape.small,
+          gap: d.space.tight,
+          paddingHorizontal: d.space.item,
+          minHeight: d.size.touchTarget,
+          borderRadius: d.shape.chip,
           borderWidth: 1,
-          borderColor: onDark ? 'rgba(255, 255, 255, 0.35)' : theme.m3.color.outline,
-          backgroundColor: onDark ? 'rgba(255, 255, 255, 0.14)' : theme.m3.color.surfaceContainerHigh,
+          borderColor: onDark ? 'rgba(255, 255, 255, 0.35)' : d.color.outline,
+          backgroundColor: onDark ? 'rgba(255, 255, 255, 0.14)' : d.color.surface,
           opacity: pressed ? 0.75 : 1,
         })}>
-        <AppText variant="labelLarge" style={onDark ? { color: '#FFFFFF' } : undefined}>
+        <AppText variant="action" style={onDark ? { color: '#FFFFFF' } : { color: d.color.ink }}>
           {PERIOD_LABELS[value]}
         </AppText>
-        <Ionicons name="chevron-down" size={14} color={onDark ? 'rgba(255, 255, 255, 0.9)' : theme.m3.color.onSurfaceVariant} />
+        <Ionicons name="chevron-down" size={d.size.iconInline} color={onDark ? 'rgba(255, 255, 255, 0.9)' : d.color.mutedInk} />
       </Pressable>
 
       <BottomSheet visible={open} onClose={() => setOpen(false)} title="Period">
-        <View style={{ gap: theme.spacing.xs }}>
+        <View style={{ gap: d.space.tight }}>
           {options.map((option) => {
             const range = getPeriodRange(option, { monthStartDay });
             const selected = option === value;
@@ -483,26 +486,23 @@ export function PeriodPill({
                   flexDirection: 'row',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  paddingVertical: theme.spacing.md,
-                  paddingHorizontal: theme.spacing.sm,
-                  borderRadius: theme.m3.shape.medium,
-                  backgroundColor: selected
-                    ? theme.m3.color.secondaryContainer
-                    : pressed
-                      ? theme.colors.pressed
-                      : 'transparent',
+                  minHeight: d.size.touchTarget,
+                  paddingVertical: d.space.item,
+                  paddingHorizontal: d.space.related,
+                  borderRadius: d.shape.input,
+                  backgroundColor: selected ? d.color.focal : pressed ? d.color.pressed : 'transparent',
                 })}>
-                <View style={{ gap: 2 }}>
+                <View style={{ gap: d.space.micro }}>
                   <AppText
-                    variant="bodyLarge"
-                    style={selected ? { color: theme.m3.color.onSecondaryContainer } : undefined}>
+                    variant="row"
+                    style={selected ? { color: d.color.onFocal } : { color: d.color.ink }}>
                     {PERIOD_LABELS[option]}
                   </AppText>
-                  <AppText variant="bodyMedium" tone="muted">
+                  <AppText variant="meta" style={{ color: selected ? d.color.onFocal : d.color.mutedInk }}>
                     {formatDayMonth(range.start)} – {formatDayMonth(range.end)}
                   </AppText>
                 </View>
-                {selected ? <Ionicons name="checkmark" size={18} color={theme.m3.color.onSecondaryContainer} /> : null}
+                {selected ? <Ionicons name="checkmark" size={d.size.iconRow} color={d.color.onFocal} /> : null}
               </Pressable>
             );
           })}
@@ -526,29 +526,30 @@ export function PeriodPill({
   right?: React.ReactNode;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <View
       style={{
         flexDirection: 'row',
         alignItems: 'flex-start',
         justifyContent: 'space-between',
-        marginBottom: theme.spacing.md,
-        gap: theme.spacing.md,
+        marginBottom: d.space.item,
+        gap: d.space.item,
       }}>
-      <View style={{ flex: 1, gap: 2 }}>
-        <AppText variant="titleSmall" tone="muted">
+      <View style={{ flex: 1, gap: d.space.micro }}>
+        <AppText variant="action" style={{ color: d.color.mutedInk }}>
           {title}
         </AppText>
         {subtitle ? (
-          <AppText variant="bodyMedium" tone="secondary">
+          <AppText variant="meta" tone="secondary">
             {subtitle}
           </AppText>
         ) : null}
       </View>
       {right}
       {actionLabel && onAction ? (
-        <Pressable onPress={onAction} hitSlop={10}>
-          <AppText variant="labelLarge" tone="accent">
+        <Pressable onPress={onAction} accessibilityRole="button" accessibilityLabel={actionLabel} style={{ minHeight: 48, justifyContent: 'center' }}>
+          <AppText variant="action" tone="accent">
             {actionLabel}
           </AppText>
         </Pressable>

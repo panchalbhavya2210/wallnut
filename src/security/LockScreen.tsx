@@ -11,13 +11,15 @@ import { PIN_LENGTH, verifyPin } from './pin';
 import { PinPad } from './PinPad';
 
 /**
- * Full-screen lock overlay. Shown instead of the app whenever the lock is
- * engaged; unlocking keeps the app mounted underneath, so no screen state is
- * lost. Biometrics are attempted once when available, with the PIN as the
+ * Full-screen lock overlay (DESIGN.md §11). Opaque surface shown instead of
+ * the app whenever the lock is engaged; unlocking keeps the app mounted
+ * underneath, so no screen state is lost. No amount is rendered while locked.
+ * Biometrics are attempted once when available, with the PIN as the
  * always-available fallback.
  */
 export function LockScreen() {
   const theme = useTheme();
+  const d = theme.design;
   const security = useSettingsStore((state) => state.security);
   const unlock = useLockStore((state) => state.unlock);
   const [pin, setPin] = useState('');
@@ -89,45 +91,73 @@ export function LockScreen() {
   const hasPin = Boolean(security.pinHash);
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.root, { backgroundColor: theme.colors.background, zIndex: 100 }]}>
-      <View style={{ alignItems: 'center', gap: theme.spacing.sm }}>
+    <View
+      accessibilityViewIsModal
+      style={[StyleSheet.absoluteFill, styles.root, { backgroundColor: d.color.canvas, zIndex: 100 }]}>
+      <View style={{ alignItems: 'center', gap: d.space.related }}>
         <Image source={mark} style={{ width: 64, height: 64 }} resizeMode="contain" />
-        <AppText variant="title">Wallnut is locked</AppText>
-        <AppText variant="caption" tone="muted">
+        <AppText variant="title" accessibilityRole="header" style={{ color: d.color.ink }}>
+          Wallnut is locked
+        </AppText>
+        <AppText variant="body" style={{ color: d.color.mutedInk, textAlign: 'center' }}>
           {hasPin ? 'Enter your PIN to continue' : 'Unlock to continue'}
         </AppText>
       </View>
 
       {hasPin ? (
-        <View style={{ alignItems: 'center', gap: theme.spacing.md }}>
-          <View style={{ flexDirection: 'row', gap: theme.spacing.md }}>
-            {Array.from({ length: PIN_LENGTH }).map((_, index) => (
-              <View
-                key={index}
-                style={{
-                  width: 13,
-                  height: 13,
-                  borderRadius: 7,
-                  borderWidth: StyleSheet.hairlineWidth * 2,
-                  borderColor: index < pin.length ? theme.colors.accent.base : theme.colors.borderStrong,
-                  backgroundColor: index < pin.length ? theme.colors.accent.base : 'transparent',
-                }}
-              />
-            ))}
+        <View style={{ alignItems: 'center', gap: d.space.item }}>
+          <View style={{ flexDirection: 'row', gap: d.space.item }} accessible accessibilityLabel={`${pin.length} of ${PIN_LENGTH} PIN digits entered`}>
+            {Array.from({ length: PIN_LENGTH }).map((_, index) => {
+              const filled = index < pin.length;
+              return (
+                <View
+                  key={index}
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: 7,
+                    borderWidth: 1.5,
+                    borderColor: filled ? d.color.primary : d.color.outline,
+                    backgroundColor: filled ? d.color.primary : 'transparent',
+                  }}
+                />
+              );
+            })}
           </View>
-          <AppText variant="caption" tone={error ? 'negative' : 'muted'} style={{ minHeight: 16 }}>
+          <AppText
+            variant="meta"
+            accessibilityLiveRegion="polite"
+            style={{ minHeight: 18, color: error ? d.color.expense : d.color.mutedInk }}>
             {error || ' '}
           </AppText>
         </View>
       ) : null}
 
-      {hasPin ? <PinPad onDigit={handleDigit} onBackspace={() => setPin((current) => current.slice(0, -1))} disabled={busy} /> : null}
+      {hasPin ? (
+        <PinPad
+          onDigit={handleDigit}
+          onBackspace={() => setPin((current) => current.slice(0, -1))}
+          disabled={busy}
+        />
+      ) : null}
 
-      <View style={{ alignItems: 'center', gap: theme.spacing.sm }}>
+      <View style={{ alignItems: 'center', gap: d.space.related }}>
         {Platform.OS !== 'web' && security.biometrics && biometricsAvailable ? (
-          <Pressable onPress={() => void tryBiometrics()} hitSlop={8} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Ionicons name="finger-print-outline" size={18} color={theme.colors.accent.base} />
-            <AppText variant="bodySmall" tone="accent">
+          <Pressable
+            onPress={() => void tryBiometrics()}
+            accessibilityRole="button"
+            accessibilityLabel="Unlock with biometrics"
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: d.space.related,
+              minHeight: d.size.touchTarget,
+              paddingHorizontal: d.space.item,
+              borderRadius: d.shape.input,
+              backgroundColor: pressed ? d.color.pressed : 'transparent',
+            })}>
+            <Ionicons name="finger-print-outline" size={d.size.iconRow} color={d.color.primary} />
+            <AppText variant="action" style={{ color: d.color.primary }}>
               Unlock with biometrics
             </AppText>
           </Pressable>

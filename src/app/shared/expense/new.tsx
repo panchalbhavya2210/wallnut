@@ -1,14 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '@/theme/theme';
+import { hexToRgba } from '@/theme/design';
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import type { IconName } from '@/components/ui/layout';
-import { Row } from '@/components/ui/layout';
+import { Divider, ListGroup, Row, Screen } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, IconButton, SegmentedControl } from '@/components/ui/controls';
+import { InfoBanner } from '@/components/ui/feedback';
 import { AmountField, DatePickerSheet, Field, FormSheet, PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
@@ -43,8 +46,17 @@ import { computeSplit, planSharedLedger, type SharedSplitType } from '@/utils/sp
 
 const SELF = 'self';
 
+const SPLIT_OPTIONS: { value: SharedSplitType; label: string }[] = [
+  { value: 'equal', label: 'Equal' },
+  { value: 'exact', label: 'Exact' },
+  { value: 'percentage', label: 'Percent' },
+  { value: 'shares', label: 'Shares' },
+];
+
 export default function SharedExpenseComposer() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const insets = useSafeAreaInsets();
   const money = useMoney();
   const params = useLocalSearchParams<{ id?: string; groupId?: string; amount?: string }>();
@@ -77,6 +89,8 @@ export default function SharedExpenseComposer() {
   const [newGroupName, setNewGroupName] = useState('');
   const [loaded, setLoaded] = useState(!editingId);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   const peopleQuery = useQuery(() => listPeople(), []);
   const groupsQuery = useQuery(() => listSharedGroups(), []);
@@ -237,6 +251,7 @@ export default function SharedExpenseComposer() {
   const effectiveAccountId = accountId ?? settings.finance.defaultAccountId ?? accountsQuery.data?.[0]?.id ?? null;
   const selectedAccount = accountsQuery.data?.find((entry) => entry.id === effectiveAccountId) ?? null;
   const selectedGroup = groupsQuery.data?.find((entry) => entry.id === groupId) ?? null;
+  const currencySymbol = money.currency === 'INR' ? '₹' : money.currency;
 
   const categoryItems = useMemo(() => {
     const list = categoriesQuery.data ?? [];
@@ -333,9 +348,30 @@ export default function SharedExpenseComposer() {
     setPayerIds((current) => (current.length <= 1 ? current : current.filter((id) => id !== key)));
   };
 
+  const commitDisabled =
+    !loaded ||
+    totalMinor <= 0 ||
+    payerIds.length === 0 ||
+    Boolean(split.error) ||
+    (multiPayer && payerRemaining !== 0);
+
+  const disabledReason = !loaded
+    ? 'Loading the expense…'
+    : totalMinor <= 0
+      ? 'Add an item amount to continue.'
+      : payerIds.length === 0
+        ? 'Choose who paid.'
+        : split.error
+          ? split.error
+          : multiPayer && payerRemaining !== 0
+            ? 'Payments need to add up to the full bill.'
+            : null;
+
   const save = async () => {
-    if (saving) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
+    setSaveError(null);
     try {
       if (items.some((item) => !item.name.trim())) throw new Error('Give every item a name.');
       if (items.some((item) => item.amount <= 0)) throw new Error('Every item needs an amount.');
@@ -378,15 +414,21 @@ export default function SharedExpenseComposer() {
       }
       router.back();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not save the shared expense');
+      setSaveError(error instanceof Error ? error.message : 'Could not save the shared expense');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   const remove = async () => {
     if (!editingId) return;
-    const ok = await confirm({ title: 'Delete this shared expense?', message: 'Its cash entries are removed too. Balances update everywhere.', confirmLabel: 'Delete', tone: 'danger' });
+    const ok = await confirm({
+      title: 'Delete this shared expense?',
+      message: 'Its cash entries are removed too. Balances update everywhere.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
     if (!ok) return;
     await deleteSharedExpense(editingId);
     toast.show('Shared expense deleted');
@@ -394,136 +436,155 @@ export default function SharedExpenseComposer() {
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.background, paddingTop: insets.top }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: theme.spacing.lg, paddingVertical: theme.spacing.sm }}>
+    <Screen padded={false} edges="top">
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: d.space.related,
+          minHeight: d.size.appBar,
+          paddingHorizontal: layout.gutter,
+          paddingVertical: d.space.related,
+        }}>
         <IconButton icon="close" onPress={() => router.back()} accessibilityLabel="Close" />
-        <AppText variant="titleSmall">{editingId ? 'Edit shared expense' : 'Shared expense'}</AppText>
+        <AppText
+          variant="title"
+          accessibilityRole="header"
+          numberOfLines={1}
+          style={{ flex: 1, textAlign: 'center', color: d.color.ink }}>
+          {editingId ? 'Edit shared expense' : 'New shared expense'}
+        </AppText>
         {editingId ? (
-          <IconButton icon="trash-outline" onPress={remove} color={theme.colors.negative} accessibilityLabel="Delete" />
+          <IconButton
+            icon="trash-outline"
+            onPress={remove}
+            color={d.color.expense}
+            accessibilityLabel="Delete shared expense"
+          />
         ) : (
-          <View style={{ width: 40 }} />
+          <View style={{ width: d.size.touchTarget, height: d.size.touchTarget }} />
         )}
       </View>
 
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={{ paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.xl }}
+        contentContainerStyle={{
+          paddingHorizontal: layout.gutter,
+          paddingTop: d.space.related,
+          paddingBottom: d.space.section,
+          gap: d.space.section,
+        }}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}>
         {/* Dynamic line items — one batch like "Train travel + Hotel stay". */}
-        <View style={{ paddingTop: theme.spacing.md, gap: theme.spacing.sm }}>
-          <Row justify="space-between">
-            <AppText variant="label" tone="muted">
-              EXPENSES
+        <View style={{ gap: d.space.related }}>
+          <Row justify="space-between" align="center">
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Expenses
             </AppText>
-            <AppText variant="caption" tone="muted">
-              {items.length} item{items.length === 1 ? '' : 's'}
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              {`${items.length} item${items.length === 1 ? '' : 's'}`}
             </AppText>
           </Row>
 
-          {items.map((item, index) => (
-            <View key={item.key} style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm }}>
-              <View style={{ flex: 1 }}>
+          <View style={{ gap: d.space.block }}>
+            {items.map((item, index) => (
+              <View key={item.key} style={{ gap: d.space.related }}>
+                {index > 0 ? <Divider /> : null}
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related }}>
+                  <AppText variant="action" style={{ color: d.color.ink }}>
+                    {`Item ${index + 1}`}
+                  </AppText>
+                  <IconButton
+                    icon="close-circle-outline"
+                    color={d.color.mutedInk}
+                    disabled={items.length <= 1}
+                    accessibilityLabel={item.name.trim() ? `Remove ${item.name.trim()}` : `Remove item ${index + 1}`}
+                    onPress={() => removeItem(item.key)}
+                  />
+                </View>
                 <Field
+                  label="Item name"
                   value={item.name}
                   onChangeText={(text) => updateItem(item.key, { name: text })}
                   placeholder={index === 0 ? 'e.g. Train travel' : 'e.g. Hotel stay'}
                 />
-              </View>
-              <View style={{ width: 142 }}>
                 <AmountField
+                  label="Amount"
                   valueMinor={item.amount}
                   onChangeMinor={(amount) => updateItem(item.key, { amount })}
-                  currencySymbol={money.currency === 'INR' ? '₹' : money.currency}
+                  currencySymbol={currencySymbol}
                 />
               </View>
-              <IconButton
-                icon="close-circle-outline"
-                size={30}
-                color={items.length <= 1 ? theme.colors.border : theme.colors.muted}
-                disabled={items.length <= 1}
-                accessibilityLabel={item.name.trim() ? `Remove ${item.name.trim()}` : `Remove item ${index + 1}`}
-                onPress={() => removeItem(item.key)}
-              />
-            </View>
-          ))}
+            ))}
+          </View>
 
-          <Row justify="space-between" style={{ marginTop: theme.spacing.xs }}>
-            <Button label="Add another expense" size="sm" variant="secondary" icon="add" onPress={addItem} />
-            <View style={{ alignItems: 'flex-end' }}>
-              <AppText variant="caption" tone="muted">
-                TOTAL
-              </AppText>
-              <MoneyText amount={totalMinor} variant="numericMedium" showSign={false} />
-            </View>
-          </Row>
+          <Button
+            label="Add another expense"
+            variant="secondary"
+            icon="add"
+            onPress={addItem}
+            style={{ alignSelf: 'flex-start' }}
+          />
         </View>
 
-        <View
-          style={{
-            marginTop: theme.spacing.lg,
-            borderRadius: theme.radius.lg,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface,
-            overflow: 'hidden',
-          }}>
-          <RowField
+        <ListGroup title="Details">
+          <SettingRow
             icon="people-outline"
             label="Group"
             value={selectedGroup?.name ?? 'No group'}
             muted={!selectedGroup}
             onPress={() => setSheet('group')}
           />
-          <RowField
+          <SettingRow
             icon={(selectedCategory?.icon as IconName) ?? 'pricetag-outline'}
-            iconColor={selectedCategory?.color}
+            iconColor={selectedCategory?.color ?? undefined}
             label="Category"
             value={selectedCategory?.name ?? 'Uncategorised'}
+            muted={!selectedCategory}
             onPress={() => setSheet('category')}
           />
           {selfPaid > 0 ? (
-            <RowField
+            <SettingRow
               icon="wallet-outline"
               iconColor={selectedAccount?.color ?? undefined}
               label="Account"
               value={selectedAccount?.name ?? 'Choose account'}
+              muted={!selectedAccount}
               onPress={() => setSheet('account')}
             />
           ) : null}
-          <RowField icon="calendar-outline" label="Date" value={formatDateLabel(date)} onPress={() => setSheet('date')} last />
-        </View>
+          <SettingRow
+            icon="calendar-outline"
+            label="Date"
+            value={formatDateLabel(date)}
+            onPress={() => setSheet('date')}
+          />
+        </ListGroup>
 
         {/* Paid by — a list where rows toggle multiple payers */}
-        <View style={{ marginTop: theme.spacing.lg, gap: theme.spacing.sm }}>
-          <Row justify="space-between">
-            <AppText variant="label" tone="muted">
-              PAID BY
+        <View style={{ gap: d.space.related }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Paid by
             </AppText>
-            <AppText variant="caption" tone="muted">
-              {payerIds.length === 1 ? 'tap more to split the payment' : `${payerIds.length} payers`}
+            <AppText variant="meta" style={{ color: d.color.mutedInk, flexShrink: 1, textAlign: 'right' }}>
+              {payerIds.length === 1 ? 'Tap more than one to split the payment' : `${payerIds.length} payers`}
             </AppText>
-          </Row>
-          <View
-            style={{
-              borderRadius: theme.radius.lg,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface,
-              overflow: 'hidden',
-            }}>
-            <PersonRow
+          </View>
+          <ListGroup>
+            <PersonSelectRow
               label="You"
               selected={payerIds.includes(SELF)}
-              accessibilityLabel="Payer You"
+              accessibilityLabel="Payer: You"
               onPress={() => (payerIds.includes(SELF) ? removePayer(SELF) : addPayer(SELF))}
             />
             {(peopleQuery.data ?? []).map((person) => (
-              <PersonRow
+              <PersonSelectRow
                 key={person.id}
                 label={person.name}
                 selected={payerIds.includes(person.id)}
-                accessibilityLabel={`Payer ${person.name}`}
+                accessibilityLabel={`Payer: ${person.name}`}
                 onPress={() => (payerIds.includes(person.id) ? removePayer(person.id) : addPayer(person.id))}
               />
             ))}
@@ -534,34 +595,23 @@ export default function SharedExpenseComposer() {
                 setNewPersonOpen(true);
               }}
             />
-          </View>
+          </ListGroup>
 
           {multiPayer ? (
-            <View
-              style={{
-                marginTop: theme.spacing.sm,
-                borderRadius: theme.radius.lg,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface,
-                padding: theme.spacing.lg,
-                gap: theme.spacing.md,
-              }}>
+            <View style={{ gap: d.space.related }}>
               {effectivePayers.map((payer) => (
-                <Row key={payer.key} gap="md">
-                  <AppText variant="bodySmall" numberOfLines={1} style={{ flex: 1 }}>
-                    {nameFor(payer.key)}
-                  </AppText>
-                  <View style={{ width: 150 }}>
-                    <AmountField
-                      valueMinor={payer.amount}
-                      onChangeMinor={(value) => setPayerAmounts((current) => ({ ...current, [payer.key]: value }))}
-                      currencySymbol={money.currency === 'INR' ? '₹' : money.currency}
-                    />
-                  </View>
-                </Row>
+                <AmountField
+                  key={payer.key}
+                  label={`${nameFor(payer.key)} paid`}
+                  valueMinor={payer.amount}
+                  onChangeMinor={(value) => setPayerAmounts((current) => ({ ...current, [payer.key]: value }))}
+                  currencySymbol={currencySymbol}
+                />
               ))}
-              <AppText variant="caption" tone={payerRemaining === 0 ? 'positive' : 'negative'}>
+              <AppText
+                variant="meta"
+                accessibilityLiveRegion="polite"
+                style={{ color: payerRemaining === 0 ? d.color.income : d.color.expense }}>
                 {payerRemaining === 0
                   ? `Payments add up to ${money.format(totalMinor)}.`
                   : payerRemaining > 0
@@ -570,42 +620,43 @@ export default function SharedExpenseComposer() {
               </AppText>
             </View>
           ) : (
-            <AppText variant="caption" tone="muted">
-              {nameFor(payerIds[0] ?? SELF)} covered the full bill.
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              {`${nameFor(payerIds[0] ?? SELF)} covered the full bill.`}
             </AppText>
           )}
         </View>
 
         {/* Split between — a list with every person's share */}
-        <View style={{ marginTop: theme.spacing.lg, gap: theme.spacing.sm }}>
-          <AppText variant="label" tone="muted">
-            SPLIT BETWEEN
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Split between
           </AppText>
-          <View
-            style={{
-              borderRadius: theme.radius.lg,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface,
-              overflow: 'hidden',
-            }}>
-            <PersonRow
+          <ListGroup>
+            <PersonSelectRow
               label="You"
               selected={selfIncluded}
-              accessibilityLabel="Split You"
-              right={selfIncluded && split.shares ? <MoneyText amount={selfShare} variant="numericSmall" showSign={false} /> : undefined}
+              accessibilityLabel="Split: You"
+              right={
+                selfIncluded && split.shares ? (
+                  <MoneyText amount={selfShare} variant="money" tone="neutral" showSign={false} />
+                ) : undefined
+              }
               onPress={() => (selfIncluded ? removeParticipant(SELF) : addParticipant(SELF))}
             />
             {(peopleQuery.data ?? []).map((person) => {
               const selected = selectedPersonIds.includes(person.id);
               const computed = split.shares?.find((share) => share.key === person.id)?.amount ?? 0;
               return (
-                <PersonRow
+                <PersonSelectRow
                   key={person.id}
                   label={person.name}
                   selected={selected}
-                  accessibilityLabel={`Split ${person.name}`}
-                  right={selected && split.shares ? <MoneyText amount={computed} variant="numericSmall" showSign={false} /> : undefined}
+                  accessibilityLabel={`Split: ${person.name}`}
+                  right={
+                    selected && split.shares ? (
+                      <MoneyText amount={computed} variant="money" tone="neutral" showSign={false} />
+                    ) : undefined
+                  }
                   onPress={() => (selected ? removeParticipant(person.id) : addParticipant(person.id))}
                 />
               );
@@ -617,9 +668,9 @@ export default function SharedExpenseComposer() {
                 setNewPersonOpen(true);
               }}
             />
-          </View>
+          </ListGroup>
           {!selfIncluded ? (
-            <AppText variant="caption" tone="muted">
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
               You are not part of this expense — it will only affect the group balances.
             </AppText>
           ) : null}
@@ -627,62 +678,56 @@ export default function SharedExpenseComposer() {
 
         {/* Split type */}
         {participantKeys.length > 0 ? (
-          <View style={{ marginTop: theme.spacing.lg, gap: theme.spacing.sm }}>
-            <SegmentedControl
-              options={[
-                { value: 'equal', label: 'Equal' },
-                { value: 'exact', label: 'Exact' },
-                { value: 'percentage', label: '%' },
-                { value: 'shares', label: 'Shares' },
-              ]}
-              value={splitType}
-              onChange={applySplitType}
-            />
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Split method
+            </AppText>
+            <SegmentedControl options={SPLIT_OPTIONS} value={splitType} onChange={applySplitType} />
 
-            <View
-              style={{
-                marginTop: theme.spacing.sm,
-                borderRadius: theme.radius.lg,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface,
-                padding: theme.spacing.lg,
-                gap: theme.spacing.md,
-              }}>
-              {participantKeys.map((key) => {
+            <View>
+              {participantKeys.map((key, index) => {
                 const computed = split.shares?.find((share) => share.key === key)?.amount ?? 0;
                 return (
-                  <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md }}>
-                    <AppText variant="bodySmall" numberOfLines={1} style={{ flex: 1 }}>
-                      {nameFor(key)}
-                    </AppText>
+                  <React.Fragment key={key}>
+                    {index > 0 ? <Divider /> : null}
                     {splitType === 'equal' ? (
-                      <AppText variant="numericSmall" tone="secondary">
-                        {money.format(computed)}
-                      </AppText>
+                      <Row
+                        justify="space-between"
+                        align="center"
+                        style={{ minHeight: d.size.touchTarget, paddingVertical: d.space.tight }}>
+                        <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
+                          {nameFor(key)}
+                        </AppText>
+                        <MoneyText amount={computed} variant="money" tone="neutral" showSign={false} />
+                      </Row>
                     ) : (
-                      <View style={{ width: 140 }}>
+                      <View style={{ gap: d.space.tight, paddingVertical: d.space.related }}>
                         <Field
+                          label={nameFor(key)}
                           value={inputs[key] ?? ''}
                           onChangeText={(text) => setInputs((current) => ({ ...current, [key]: text }))}
                           keyboardType="decimal-pad"
                           placeholder={splitType === 'shares' ? '1' : '0'}
                           money={splitType === 'exact'}
-                          prefix={splitType === 'exact' ? (money.currency === 'INR' ? '₹' : money.currency) : undefined}
+                          prefix={splitType === 'exact' ? currencySymbol : undefined}
                           suffix={splitType === 'percentage' ? '%' : splitType === 'shares' ? 'shares' : undefined}
                         />
+                        <Row justify="space-between" align="center">
+                          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                            Share
+                          </AppText>
+                          <MoneyText amount={computed} variant="money" tone="neutral" showSign={false} />
+                        </Row>
                       </View>
                     )}
-                    {splitType !== 'equal' && split.shares ? (
-                      <AppText variant="caption" tone="muted" style={{ width: 72, textAlign: 'right' }}>
-                        {money.format(computed)}
-                      </AppText>
-                    ) : null}
-                  </View>
+                  </React.Fragment>
                 );
               })}
               {split.error ? (
-                <AppText variant="caption" tone="negative">
+                <AppText
+                  variant="meta"
+                  accessibilityLiveRegion="polite"
+                  style={{ color: d.color.expense, marginTop: d.space.tight }}>
                   {split.error}
                 </AppText>
               ) : null}
@@ -692,48 +737,79 @@ export default function SharedExpenseComposer() {
 
         {/* Accounting preview */}
         {split.shares && participantKeys.length > 0 ? (
-          <View
-            style={{
-              marginTop: theme.spacing.lg,
-              padding: theme.spacing.lg,
-              borderRadius: theme.radius.lg,
-              backgroundColor: theme.colors.accent.soft,
-              gap: theme.spacing.sm,
-            }}>
-            <AppText variant="label" tone="accent">
-              WHAT THIS MEANS
+          <View style={{ gap: d.space.related }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              What this means
             </AppText>
-            {selfIncluded ? <PreviewRow label="Your share" amount={selfShare} /> : null}
-            <PreviewRow label="You paid" amount={selfPaid} />
-            {plan.receivableAmount > 0 ? <PreviewRow label="You are owed" amount={plan.receivableAmount} tone="positive" /> : null}
-            {plan.payableAmount > 0 ? <PreviewRow label="You owe" amount={plan.payableAmount} tone="negative" /> : null}
-            {!selfIncluded && selfPaid === 0 ? (
-              <AppText variant="caption" tone="muted">
-                This bill is between other people — your money is not involved.
+            <View style={{ gap: d.space.related }}>
+              {selfIncluded ? <PreviewRow label="Your share" amount={selfShare} /> : null}
+              <PreviewRow label="You paid" amount={selfPaid} />
+              {plan.receivableAmount > 0 ? (
+                <PreviewRow label="You are owed" amount={plan.receivableAmount} tone="positive" />
+              ) : null}
+              {plan.payableAmount > 0 ? (
+                <PreviewRow label="You owe" amount={plan.payableAmount} tone="negative" />
+              ) : null}
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                {!selfIncluded && selfPaid === 0
+                  ? 'This bill is between other people — your money is not involved.'
+                  : 'Only your share counts as spending. The rest is tracked as money owed.'}
               </AppText>
-            ) : (
-              <AppText variant="caption" tone="muted">
-                Only your share counts as spending. The rest is tracked as money owed.
-              </AppText>
-            )}
+            </View>
           </View>
         ) : null}
 
-        <View style={{ marginTop: theme.spacing.lg }}>
-          <Field label="Notes" value={notes} onChangeText={setNotes} placeholder="Optional" multiline />
-        </View>
+        <Field label="Notes" value={notes} onChangeText={setNotes} placeholder="Optional" multiline />
 
-        {!loaded ? <AppText variant="caption" tone="muted">Loading…</AppText> : null}
+        {!loaded ? (
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Loading…
+          </AppText>
+        ) : null}
       </ScrollView>
 
-      <View style={{ paddingHorizontal: theme.spacing.lg, paddingBottom: Math.max(insets.bottom, theme.spacing.md) + 72 }}>
+      <View
+        style={{
+          gap: d.space.item,
+          paddingHorizontal: layout.gutter,
+          paddingTop: d.space.item,
+          paddingBottom: Math.max(insets.bottom, d.space.item),
+          backgroundColor: d.color.canvas,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: d.color.divider,
+        }}>
+        {saveError ? (
+          <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <InfoBanner
+              tone="negative"
+              title="Couldn't save this expense"
+              message={`${saveError} Your entries are still here.`}
+              actionLabel="Retry"
+              onAction={() => {
+                void save();
+              }}
+            />
+          </View>
+        ) : null}
+        <Row justify="space-between" align="center">
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            Total
+          </AppText>
+          <MoneyText amount={totalMinor} variant="metric" tone="neutral" showSign={false} />
+        </Row>
+        {commitDisabled && disabledReason && !saveError ? (
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            {disabledReason}
+          </AppText>
+        ) : null}
         <Button
           label={editingId ? 'Save changes' : 'Add shared expense'}
-          size="lg"
           fullWidth
           loading={saving}
-          disabled={!loaded || totalMinor <= 0 || payerIds.length === 0 || Boolean(split.error) || (multiPayer && payerRemaining !== 0)}
-          onPress={save}
+          disabled={commitDisabled || saving}
+          onPress={() => {
+            void save();
+          }}
         />
       </View>
 
@@ -810,7 +886,7 @@ export default function SharedExpenseComposer() {
           }
         }}>
         <Field label="Name" value={newPersonName} onChangeText={setNewPersonName} placeholder="e.g. Rahul" autoFocus />
-        <AppText variant="caption" tone="muted">
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
           Just a name — no account, phone number or invite needed. Everything stays on this device.
         </AppText>
       </FormSheet>
@@ -833,13 +909,13 @@ export default function SharedExpenseComposer() {
         }}>
         <Field label="Group name" value={newGroupName} onChangeText={setNewGroupName} placeholder="e.g. Goa Trip" autoFocus />
       </FormSheet>
-    </View>
+    </Screen>
   );
 }
 
 /* --------------------------------- Pieces ---------------------------------- */
 
-function PersonRow({
+function PersonSelectRow({
   label,
   selected,
   onPress,
@@ -853,45 +929,43 @@ function PersonRow({
   right?: React.ReactNode;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <Pressable
       onPress={onPress}
-      accessibilityRole="button"
+      accessibilityRole="checkbox"
       accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ selected }}
-      android_ripple={{ color: theme.colors.ripple }}
+      accessibilityState={{ checked: selected }}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        paddingHorizontal: theme.spacing.md,
-        paddingVertical: theme.spacing.sm,
-        minHeight: 54,
-        backgroundColor: pressed ? theme.colors.pressed : 'transparent',
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.border,
+        gap: d.space.item,
+        paddingVertical: d.space.item,
+        minHeight: d.size.ledgerRowOneLine,
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
       })}>
       <View
         style={{
-          width: 34,
-          height: 34,
-          borderRadius: 17,
-          backgroundColor: selected ? `${theme.colors.accent.base}22` : theme.colors.neutralSoft,
+          width: d.size.ledgerIcon,
+          height: d.size.ledgerIcon,
+          borderRadius: d.size.ledgerIcon / 2,
           alignItems: 'center',
           justifyContent: 'center',
+          backgroundColor: selected ? d.color.focal : d.color.mutedSurface,
         }}>
-        <AppText variant="bodySmall" tone={selected ? 'accent' : 'secondary'}>
-          {label.slice(0, 1).toUpperCase()}
+        <AppText variant="row" style={{ color: selected ? d.color.onFocal : d.color.mutedInk }}>
+          {label.slice(0, 1)}
         </AppText>
       </View>
-      <AppText variant="bodyMedium" numberOfLines={1} style={{ flex: 1 }}>
+      <AppText variant="row" numberOfLines={1} style={{ flex: 1, color: d.color.ink }}>
         {label}
       </AppText>
-      {right}
+      {right ?? null}
       <Ionicons
         name={selected ? 'checkmark-circle' : 'ellipse-outline'}
-        size={20}
-        color={selected ? theme.colors.accent.base : theme.colors.muted}
+        size={d.size.iconRow}
+        color={selected ? d.color.primary : d.color.mutedInk}
+        accessible={false}
       />
     </Pressable>
   );
@@ -899,92 +973,117 @@ function PersonRow({
 
 function AddPersonRow({ onPress, accessibilityLabel }: { onPress: () => void; accessibilityLabel: string }) {
   const theme = useTheme();
+  const d = theme.design;
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      android_ripple={{ color: theme.colors.ripple }}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        paddingHorizontal: theme.spacing.md,
-        paddingVertical: theme.spacing.sm,
-        minHeight: 50,
-        backgroundColor: pressed ? theme.colors.pressed : 'transparent',
+        gap: d.space.item,
+        paddingVertical: d.space.item,
+        minHeight: d.size.ledgerRowOneLine,
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
       })}>
       <View
         style={{
-          width: 34,
-          height: 34,
-          borderRadius: 17,
-          backgroundColor: `${theme.colors.accent.base}22`,
+          width: d.size.ledgerIcon,
+          height: d.size.ledgerIcon,
+          borderRadius: d.size.ledgerIcon / 2,
+          backgroundColor: d.color.focal,
           alignItems: 'center',
           justifyContent: 'center',
         }}>
-        <Ionicons name="add" size={18} color={theme.colors.accent.base} />
+        <Ionicons name="add" size={d.size.iconRow} color={d.color.onFocal} accessible={false} />
       </View>
-      <AppText variant="bodyMedium" tone="accent" style={{ flex: 1 }}>
+      <AppText variant="row" style={{ flex: 1, color: d.color.primary }}>
         New person
       </AppText>
+      <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
     </Pressable>
   );
 }
 
-function RowField({
+function SettingRow({
   icon,
   iconColor,
   label,
   value,
-  onPress,
   muted,
-  last,
+  onPress,
 }: {
   icon: IconName;
   iconColor?: string;
   label: string;
   value: string;
-  onPress: () => void;
   muted?: boolean;
-  last?: boolean;
+  onPress: () => void;
 }) {
   const theme = useTheme();
+  const d = theme.design;
+  const tint = iconColor ?? d.color.primary;
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={`${label}: ${value}`}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.spacing.md,
-        paddingHorizontal: theme.spacing.lg,
-        paddingVertical: theme.spacing.md,
-        minHeight: 52,
-        borderBottomWidth: last ? 0 : StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.border,
-        backgroundColor: pressed ? theme.colors.pressed : 'transparent',
+        gap: d.size.ledgerRowGap,
+        paddingVertical: d.space.item,
+        minHeight: d.size.ledgerRowTwoLine,
+        backgroundColor: pressed ? d.color.pressed : 'transparent',
       })}>
-      <Ionicons name={icon} size={17} color={iconColor ?? theme.colors.textSecondary} />
-      <AppText variant="caption" tone="muted" style={{ width: 76 }}>
+      <View
+        style={{
+          width: d.size.ledgerIcon,
+          height: d.size.ledgerIcon,
+          borderRadius: d.shape.categoryTile,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: hexToRgba(tint, theme.mode === 'dark' ? 0.22 : 0.12),
+        }}>
+        <Ionicons name={icon} size={d.size.iconRow} color={tint} accessible={false} />
+      </View>
+      <AppText variant="body" style={{ color: d.color.mutedInk }}>
         {label}
       </AppText>
-      <AppText variant="bodyMedium" tone={muted ? 'muted' : 'primary'} numberOfLines={1} style={{ flex: 1, textAlign: 'right' }}>
+      <AppText
+        variant="row"
+        numberOfLines={1}
+        style={{ flex: 1, textAlign: 'right', color: muted ? d.color.mutedInk : d.color.ink }}>
         {value}
       </AppText>
-      <Ionicons name="chevron-forward" size={14} color={theme.colors.muted} />
+      <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
     </Pressable>
   );
 }
 
-function PreviewRow({ label, amount, tone = 'secondary' }: { label: string; amount: number; tone?: 'secondary' | 'positive' | 'negative' }) {
+function PreviewRow({
+  label,
+  amount,
+  tone = 'secondary',
+}: {
+  label: string;
+  amount: number;
+  tone?: 'secondary' | 'positive' | 'negative';
+}) {
+  const theme = useTheme();
+  const d = theme.design;
   return (
-    <Row justify="space-between">
-      <AppText variant="bodySmall" tone="secondary">
+    <Row justify="space-between" align="center" style={{ gap: d.space.related }}>
+      <AppText variant="body" tone="secondary">
         {label}
       </AppText>
-      <MoneyText amount={amount} variant="numericSmall" tone={tone} showSign={tone !== 'secondary'} />
+      <MoneyText
+        amount={amount}
+        variant="money"
+        tone={tone === 'secondary' ? 'neutral' : tone}
+        showSign={tone !== 'secondary'}
+      />
     </Row>
   );
 }

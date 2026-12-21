@@ -1,22 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { useAnimatedProps, useSharedValue, withSpring, Easing } from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedProps, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, G } from 'react-native-svg';
 
 import { useTheme } from '@/theme/theme';
 import { AppText, MoneyText } from './ui/text';
-import { useMoney } from '@/hooks/useMoney';
-import { usePopOnChange } from './ui/bounce';
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
 /**
- * Gauge — the Wallet-style circular indicator used for budgets, savings rate,
- * goal funding and credit-card utilisation.
- *
- * The sweep animates on mount and whenever the value changes, and takes its
- * colour from the palette (accent or Material tonal) unless a semantic tone
- * (`positive` / `warning` / `negative`) is more meaningful.
+ * Gauge — a single focused circular indicator (DESIGN.md §08: kept only for a
+ * single focused figure, never a stack of rings). Sweeps in with the contract
+ * state/disclosure timing and is instant under reduced motion; no spring
+ * overshoot.
  */
 
 export type GaugeTone = 'accent' | 'positive' | 'warning' | 'negative' | 'custom';
@@ -51,19 +47,16 @@ export function Gauge({
   style,
 }: GaugeProps) {
   const theme = useTheme();
-  const c = theme.m3.color;
+  const d = theme.design;
   const radius = (size - thickness) / 2;
   const circumference = 2 * Math.PI * radius;
   const clamped = Math.max(0, Math.min(100, progress));
 
   const sweep = useSharedValue(0);
   useEffect(() => {
-    // M3 expressive spatial spring: the ring settles with a small overshoot so
-    // progress feels tangible rather than merely redrawn.
-    sweep.value = theme.motion.reduceMotion
-      ? clamped
-      : withSpring(clamped, theme.motion.spring.spatialSlow);
-  }, [clamped, sweep, theme.motion.reduceMotion, theme.motion.spring.spatialSlow]);
+    const duration = theme.motion.reduceMotion ? d.motion.reduced : d.motion.disclosure;
+    sweep.value = withTiming(clamped, { duration, easing: Easing.out(Easing.cubic) });
+  }, [clamped, sweep, theme.motion.reduceMotion, d.motion.reduced, d.motion.disclosure]);
 
   const animatedProps = useAnimatedProps(() => ({
     strokeDashoffset: circumference * (1 - sweep.value / 100),
@@ -72,12 +65,12 @@ export function Gauge({
   const strokeColor =
     color ??
     (tone === 'positive'
-      ? c.positive
+      ? d.color.income
       : tone === 'warning'
-        ? c.warning
+        ? d.color.warning
         : tone === 'negative'
-          ? c.error
-          : c.primary);
+          ? d.color.expense
+          : d.color.primary);
 
   const over = progress > 100;
 
@@ -89,7 +82,7 @@ export function Gauge({
             cx={size / 2}
             cy={size / 2}
             r={radius}
-            stroke={c.surfaceContainerHighest}
+            stroke={d.color.mutedSurface}
             strokeWidth={thickness}
             fill="none"
           />
@@ -106,18 +99,20 @@ export function Gauge({
           />
         </G>
       </Svg>
-      <View style={{ position: 'absolute', alignItems: 'center', gap: 2, maxWidth: size - thickness * 2 }}>
+      <View style={{ position: 'absolute', alignItems: 'center', gap: d.space.micro, maxWidth: size - thickness * 2 }}>
         {amount !== undefined ? (
-          <MoneyText amount={amount} variant={size >= 150 ? 'numericMedium' : 'numericSmall'} tone="neutral" showSign={false} />
+          <MoneyText amount={amount} variant={size >= 150 ? 'metric' : 'money'} tone="neutral" showSign={false} />
         ) : label ? (
-          <AppText variant={size >= 150 ? 'headlineSmall' : 'titleLarge'}>{label}</AppText>
+          <AppText variant={size >= 150 ? 'metric' : 'section'} style={{ color: d.color.ink }}>
+            {label}
+          </AppText>
         ) : showPercent ? (
-          <AppText variant={size >= 150 ? 'headlineSmall' : 'titleLarge'}>
+          <AppText variant={size >= 150 ? 'metric' : 'section'} style={{ color: d.color.ink }}>
             {`${Math.round(progress)}%`}
           </AppText>
         ) : null}
         {caption ? (
-          <AppText variant="labelMedium" tone={over ? 'negative' : 'muted'} style={{ textAlign: 'center' }}>
+          <AppText variant="meta" style={{ textAlign: 'center', color: over ? d.color.expense : d.color.mutedInk }}>
             {caption}
           </AppText>
         ) : null}
@@ -129,52 +124,17 @@ export function Gauge({
 /* ----------------------------- Animated numbers ---------------------------- */
 
 /**
- * Count-up number for hero figures. Uses requestAnimationFrame rather than a
- * Reanimated text node so it behaves identically on web and native and can be
- * disabled by the reduce-motion setting.
+ * Kept as a hook for API compatibility. DESIGN.md §10 forbids number rolling,
+ * so it simply returns the current value; no animation replay.
  */
-export function useCountUp(value: number, duration = 700): number {
-  const theme = useTheme();
-  const [display, setDisplay] = useState(() => (theme.motion.reduceMotion ? value : 0));
-  const fromRef = useRef(theme.motion.reduceMotion ? value : 0);
-  const frameRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (theme.motion.reduceMotion) {
-      setDisplay(value);
-      fromRef.current = value;
-      return;
-    }
-    const from = fromRef.current;
-    const delta = value - from;
-    if (delta === 0) return;
-    const started = Date.now();
-
-    const tick = () => {
-      const elapsed = Date.now() - started;
-      const t = Math.min(1, elapsed / duration);
-      const eased = 1 - Math.pow(1 - t, 3);
-      setDisplay(from + delta * eased);
-      if (t < 1) {
-        frameRef.current = requestAnimationFrame(tick);
-      } else {
-        fromRef.current = value;
-      }
-    };
-    frameRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-      fromRef.current = value;
-    };
-  }, [value, duration, theme.motion.reduceMotion]);
-
-  return display;
+export function useCountUp(value: number, _duration = 700): number {
+  return value;
 }
 
-/** Money text that counts up to its value, with a small pop on change. */
+/** Money text for hero figures — no count-up, no pop; respects privacy via MoneyText. */
 export function AnimatedMoney({
   amount,
-  variant = 'numericLarge',
+  variant = 'metric',
   tone = 'neutral',
   style,
   showSign = false,
@@ -185,13 +145,7 @@ export function AnimatedMoney({
   style?: React.ComponentProps<typeof MoneyText>['style'];
   showSign?: boolean;
 }) {
-  const displayed = useCountUp(amount);
-  const popStyle = usePopOnChange(amount);
-  return (
-    <Animated.View style={popStyle}>
-      <MoneyText amount={Math.round(displayed)} variant={variant} tone={tone} style={style} showSign={showSign} />
-    </Animated.View>
-  );
+  return <MoneyText amount={amount} variant={variant} tone={tone} style={style} showSign={showSign} />;
 }
 
 export const gaugeStyles = StyleSheet.create({

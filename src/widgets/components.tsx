@@ -101,8 +101,8 @@ function Header({ tokens }: { tokens: WidgetTokens }) {
         width: 'match_parent',
       }}>
       <TextWidget
-        text="WALLNUT"
-        style={{ fontSize: 10, letterSpacing: 2, fontFamily: FONT_SEMIBOLD, color: tokens.muted }}
+        text="Wallnut"
+        style={{ fontSize: 11, letterSpacing: 0, fontFamily: FONT_SEMIBOLD, color: tokens.muted }}
       />
       <FlexWidget style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: tokens.accent }} />
     </FlexWidget>

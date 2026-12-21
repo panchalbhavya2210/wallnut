@@ -1,10 +1,10 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
-  StyleSheet,
   TextInput,
   View,
 } from 'react-native';
@@ -12,10 +12,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { AppText } from '@/components/ui/text';
-import { IconButton, Button } from '@/components/ui/controls';
-import { Card, ScreenHeader } from '@/components/ui/layout';
+import { Chip, LinkRow } from '@/components/ui/controls';
+import { Card, Divider, Screen, ScreenHeader } from '@/components/ui/layout';
+import { EmptyState, InfoBanner } from '@/components/ui/feedback';
+import { BOTTOM_NAV_HEIGHT } from '@/utils/routes';
 import { useSettingsStore } from '@/stores/settings.store';
 import { aiFeatureStatus, aiStatusMessage } from '@/ai/client';
 import { buildFinanceContext } from '@/ai/context';
@@ -52,25 +55,31 @@ interface Message {
   href?: string;
   hrefLabel?: string;
   note?: string;
+  /** The original question, kept on failed answers so the user can retry. */
+  retryText?: string;
 }
 
 let messageId = 0;
 
 export default function AiAssistantScreen() {
   const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
   const insets = useSafeAreaInsets();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
   const currency = useSettingsStore((state) => state.general.currency);
+  const ai = useSettingsStore((state) => state.ai);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
 
   const statusError = aiFeatureStatus('assistant');
+  const reduceMotion = theme.motion.reduceMotion;
 
   const scrollToEnd = useCallback(() => {
-    requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
-  }, []);
+    requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: !reduceMotion }));
+  }, [reduceMotion]);
 
   const ask = useCallback(
     async (question: string) => {
@@ -102,9 +111,17 @@ export default function AiAssistantScreen() {
                 current.map((message) => (message.id === aiMessageId ? { ...message, detail: result.data.answer } : message)),
               );
             } else {
+              const retryable =
+                result.error.code === 'offline' ||
+                result.error.code === 'timeout' ||
+                result.error.code === 'rate_limit' ||
+                result.error.code === 'provider_error' ||
+                result.error.code === 'invalid_response';
               setMessages((current) =>
                 current.map((message) =>
-                  message.id === aiMessageId ? { ...message, note: aiStatusMessage(result.error) } : message,
+                  message.id === aiMessageId
+                    ? { ...message, note: aiStatusMessage(result.error), retryText: retryable ? text : undefined }
+                    : message,
                 ),
               );
             }
@@ -114,6 +131,8 @@ export default function AiAssistantScreen() {
         }
 
         if (statusError) {
+          // The status banner above already explains why AI is unavailable, so
+          // unmatched questions never repeat the same key prompt in the thread.
           setMessages((current) => [
             ...current,
             {
@@ -121,7 +140,6 @@ export default function AiAssistantScreen() {
               role: 'ai',
               text:
                 'I can answer questions like “How much did I spend on food?”, “What was my biggest expense?” or “Can I afford ₹20,000?”.',
-              note: aiStatusMessage(statusError),
             },
           ]);
           scrollToEnd();
@@ -139,7 +157,13 @@ export default function AiAssistantScreen() {
           ...current,
           result.ok
             ? { id: ++messageId, role: 'ai', text: result.data.answer }
-            : { id: ++messageId, role: 'ai', text: 'I could not answer that right now.', note: aiStatusMessage(result.error) },
+            : {
+                id: ++messageId,
+                role: 'ai',
+                text: 'I could not answer that right now.',
+                note: aiStatusMessage(result.error),
+                retryText: text,
+              },
         ]);
         scrollToEnd();
       } catch (error) {
@@ -150,6 +174,7 @@ export default function AiAssistantScreen() {
             role: 'ai',
             text: 'Something went wrong while answering.',
             note: error instanceof Error ? error.message : 'Unknown error',
+            retryText: text,
           },
         ]);
       } finally {
@@ -160,211 +185,262 @@ export default function AiAssistantScreen() {
   );
 
   const openAiSettings = () => router.push('/settings/ai' as never);
+  const canSend = input.trim().length > 0 && !busy;
+
+  const sharingLabel =
+    ai.privacy === 'none'
+      ? 'AI sharing is off — nothing leaves this device.'
+      : ai.privacy === 'anonymized'
+        ? 'Sharing with AI: anonymized summaries only.'
+        : 'Sharing with AI: detailed analysis.';
 
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: theme.colors.background }}
+      style={{ flex: 1, backgroundColor: d.color.canvas }}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={0}>
-      <View style={{ flex: 1, paddingHorizontal: theme.spacing.lg, paddingTop: insets.top }}>
-        <ScreenHeader
-          title="Financial Intelligence"
-          subtitle="Ask Wallnut anything about your money"
-          hint={{ id: 'ai', message: 'Ask about your own numbers — Wallnut calculates the answer from your ledger and DeepSeek phrases it. Add a key in Settings → AI & Automation to turn explanations on.' }}
-        />
+      <Screen>
+        <View style={{ flex: 1, width: '100%', maxWidth: layout.readingColumn ?? 720, alignSelf: 'center' }}>
+          <ScreenHeader
+            title="Financial intelligence"
+            subtitle="Ask about your money"
+            hint={{
+              id: 'ai',
+              message:
+                'Ask about your own numbers. Wallnut calculates the answer from your ledger first, then DeepSeek can explain it in plain language. Add a key in AI settings to turn explanations on.',
+            }}
+          />
 
-        <Pressable
-          onPress={() => router.push('/quick-entry' as never)}
-          android_ripple={{ color: theme.colors.ripple }}
-          accessibilityRole="button"
-          accessibilityLabel="Quick entry"
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: theme.spacing.md,
-            padding: theme.spacing.lg,
-            marginBottom: theme.spacing.md,
-            borderRadius: theme.radius.lg,
-            backgroundColor: theme.colors.accent.soft,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: `${theme.colors.accent.base}44`,
-          }}>
-          <Ionicons name="flash-outline" size={18} color={theme.colors.accent.base} />
-          <View style={{ flex: 1, gap: 2 }}>
-            <AppText variant="bodyMedium" tone="accent">
-              Quick entry
-            </AppText>
-            <AppText variant="caption" tone="muted">
-              “Spent 450 at Zomato” — AI interprets, you confirm
-            </AppText>
-          </View>
-          <Ionicons name="chevron-forward" size={16} color={theme.colors.accent.base} />
-        </Pressable>
-
-        {statusError ? (
-          <Card style={{ marginBottom: theme.spacing.md, backgroundColor: theme.colors.inputBackground }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md }}>
-              <Ionicons name="sparkles-outline" size={18} color={theme.colors.muted} />
-              <View style={{ flex: 1 }}>
-                <AppText variant="bodySmall" tone="secondary">
-                  {aiStatusMessage(statusError)}
-                </AppText>
-                <AppText variant="caption" tone="muted" style={{ marginTop: 2 }}>
-                  Wallnut still answers directly from your data below.
-                </AppText>
-              </View>
-              <Button label="Settings" size="sm" variant="secondary" onPress={openAiSettings} />
+          <ScrollView
+            ref={scrollRef}
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingTop: d.space.tight, paddingBottom: d.space.section, gap: d.space.block }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}>
+            {/* Entry point to AI Quick Entry */}
+            <View>
+              <LinkRow
+                title="Quick entry"
+                subtitle="“Spent 450 at Zomato” — Wallnut fills it in, you confirm."
+                icon="flash-outline"
+                onPress={() => router.push('/quick-entry' as never)}
+              />
+              <Divider />
             </View>
-          </Card>
-        ) : null}
 
-        <ScrollView
-          ref={scrollRef}
-          style={{ flex: 1 }}
-          contentContainerStyle={{ paddingBottom: theme.spacing.lg, gap: theme.spacing.md }}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}>
-          {messages.length === 0 ? (
-            <View style={{ gap: theme.spacing.md, paddingTop: theme.spacing.sm }}>
-              <AppText variant="bodySmall" tone="secondary">
-                Ask about your own numbers. Wallnut calculates the answer from your ledger, and DeepSeek turns it into
-                plain language. Suggested questions are below the conversation.
+            {statusError ? (
+              <InfoBanner
+                icon="sparkles-outline"
+                tone="warning"
+                title="AI explanations are off"
+                message={`${aiStatusMessage(statusError)} Local answers still work below.`}
+                actionLabel="Open AI settings"
+                onAction={openAiSettings}
+              />
+            ) : null}
+
+            {/* Privacy indicator: the active sharing level before any external use */}
+            <View
+              accessible
+              accessibilityLabel={sharingLabel}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
+              <Ionicons
+                name={ai.privacy === 'none' ? 'lock-closed-outline' : 'shield-checkmark-outline'}
+                size={d.size.iconInline}
+                color={d.color.mutedInk}
+                accessible={false}
+              />
+              <AppText variant="meta" style={{ color: d.color.mutedInk, flex: 1 }}>
+                {sharingLabel}
               </AppText>
             </View>
-          ) : null}
 
-          {messages.map((message) =>
-            message.role === 'user' ? (
-              <View
-                key={message.id}
-                style={{
-                  alignSelf: 'flex-end',
-                  maxWidth: '86%',
-                  backgroundColor: theme.colors.accent.soft,
-                  borderRadius: theme.radius.lg,
-                  borderBottomRightRadius: theme.radius.xs,
-                  paddingHorizontal: theme.spacing.lg,
-                  paddingVertical: theme.spacing.md,
-                }}>
-                <AppText variant="bodySmall">{message.text}</AppText>
-              </View>
-            ) : (
-              <Card key={message.id} style={{ maxWidth: '94%' }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm, marginBottom: theme.spacing.sm }}>
-                  <View
-                    style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: 7,
-                      backgroundColor: theme.colors.accent.soft,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}>
-                    <Ionicons name="sparkles-outline" size={12} color={theme.colors.accent.base} />
-                  </View>
-                  <AppText variant="label" tone="muted">
-                    WALLNUT
+            {messages.length === 0 ? (
+              <EmptyState
+                title="Ask about your money"
+                message="Wallnut calculates the answer from your ledger first. When AI is on, DeepSeek explains it in plain language. Choose a suggested question below or type your own."
+              />
+            ) : null}
+
+            {messages.map((message) =>
+              message.role === 'user' ? (
+                <View
+                  key={message.id}
+                  accessible
+                  accessibilityLabel={`You asked: ${message.text}`}
+                  style={{
+                    alignSelf: 'flex-end',
+                    maxWidth: '86%',
+                    backgroundColor: d.color.mutedSurface,
+                    borderRadius: d.shape.panel,
+                    paddingHorizontal: d.space.block,
+                    paddingVertical: d.space.item,
+                  }}>
+                  <AppText variant="body" style={{ color: d.color.ink }}>
+                    {message.text}
                   </AppText>
                 </View>
-                <AppText variant="bodySmall">{message.detail ?? message.text}</AppText>
-                {message.detail ? (
-                  <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-                    Calculated from your ledger{message.note ? ` · ${message.note}` : ''}
-                  </AppText>
-                ) : message.note ? (
-                  <AppText variant="caption" tone="muted" style={{ marginTop: theme.spacing.sm }}>
-                    {message.note}
-                  </AppText>
-                ) : null}
-                {message.href ? (
-                  <Pressable
-                    onPress={() => router.push(message.href as never)}
-                    style={({ pressed }) => ({ marginTop: theme.spacing.sm, opacity: pressed ? 0.7 : 1 })}>
-                    <AppText variant="captionMedium" tone="accent">
-                      {message.hrefLabel ?? 'Open'} →
+              ) : (
+                <Card key={message.id} style={{ gap: d.space.related }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
+                    <Ionicons name="sparkles-outline" size={d.size.iconInline} color={d.color.primary} accessible={false} />
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      Wallnut
                     </AppText>
-                  </Pressable>
-                ) : null}
-              </Card>
-            ),
-          )}
+                  </View>
 
-          {busy ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm, paddingLeft: theme.spacing.xs }}>
-              <Ionicons name="ellipsis-horizontal" size={16} color={theme.colors.muted} />
-              <AppText variant="caption" tone="muted">
-                Checking your numbers…
-              </AppText>
-            </View>
-          ) : null}
-        </ScrollView>
+                  {/* The calculated fact always comes first; the AI explanation second */}
+                  <AppText variant="body" style={{ color: d.color.ink }}>
+                    {message.text}
+                  </AppText>
+                  {message.detail ? (
+                    <AppText variant="body" style={{ color: d.color.ink }}>
+                      {message.detail}
+                    </AppText>
+                  ) : null}
+                  {message.detail || message.note ? (
+                    <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                      {message.detail
+                        ? `Calculated from your ledger${message.note ? ` · ${message.note}` : ' · explanation by DeepSeek'}`
+                        : message.note}
+                    </AppText>
+                  ) : null}
 
-        {/* Suggested questions — always available, scrollable, above the input */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ flexGrow: 0 }}
-          contentContainerStyle={{ gap: theme.spacing.sm, paddingRight: theme.spacing.lg, paddingBottom: theme.spacing.sm }}>
-          {SUGGESTIONS.map((suggestion) => (
-            <Pressable
-              key={suggestion}
-              onPress={() => void ask(suggestion)}
-              android_ripple={{ color: theme.colors.ripple }}
-              style={({ pressed }) => ({
-                paddingHorizontal: theme.spacing.md,
-                paddingVertical: theme.spacing.sm,
-                borderRadius: theme.radius.full,
-                backgroundColor: theme.colors.inputBackground,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                opacity: pressed ? 0.8 : 1,
-              })}>
-              <AppText variant="caption" tone="secondary">
-                {suggestion}
-              </AppText>
-            </Pressable>
-          ))}
-        </ScrollView>
+                  {message.href ? (
+                    <Pressable
+                      onPress={() => router.push(message.href as never)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${message.hrefLabel ?? 'Open'} related records`}
+                      style={({ pressed }) => ({
+                        minHeight: d.size.touchTarget,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        alignSelf: 'flex-start',
+                        gap: d.space.tight,
+                        opacity: pressed ? 0.7 : 1,
+                      })}>
+                      <AppText variant="action" style={{ color: d.color.primary }}>
+                        {message.hrefLabel ?? 'Open'}
+                      </AppText>
+                      <Ionicons name="chevron-forward" size={d.size.iconInline} color={d.color.primary} accessible={false} />
+                    </Pressable>
+                  ) : null}
 
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: theme.spacing.sm,
-            paddingBottom: Math.max(insets.bottom, theme.spacing.sm) + 72,
-            paddingTop: theme.spacing.sm,
-          }}>
+                  {message.retryText ? (
+                    <Pressable
+                      onPress={() => void ask(message.retryText ?? '')}
+                      disabled={busy}
+                      accessibilityRole="button"
+                      accessibilityLabel="Try this question again"
+                      accessibilityState={{ disabled: busy }}
+                      style={({ pressed }) => ({
+                        minHeight: d.size.touchTarget,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        alignSelf: 'flex-start',
+                        gap: d.space.tight,
+                        opacity: busy ? 0.5 : pressed ? 0.7 : 1,
+                      })}>
+                      <Ionicons name="refresh-outline" size={d.size.iconInline} color={d.color.primary} accessible={false} />
+                      <AppText variant="action" style={{ color: d.color.primary }}>
+                        Try again
+                      </AppText>
+                    </Pressable>
+                  ) : null}
+                </Card>
+              ),
+            )}
+
+            {busy ? (
+              <View
+                accessible
+                accessibilityLabel="Checking your numbers"
+                accessibilityLiveRegion="polite"
+                style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related, paddingVertical: d.space.tight }}>
+                <ActivityIndicator size="small" color={d.color.primary} />
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  Checking your numbers…
+                </AppText>
+              </View>
+            ) : null}
+          </ScrollView>
+
+          {/* Suggested questions stay above the composer */}
           <View
             style={{
-              flex: 1,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: theme.spacing.sm,
-              backgroundColor: theme.colors.inputBackground,
-              borderRadius: theme.radius.lg,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.colors.border,
-              paddingHorizontal: theme.spacing.md,
-              minHeight: 46,
+              paddingTop: d.space.related,
+              gap: d.space.related,
+              paddingBottom: BOTTOM_NAV_HEIGHT + Math.max(insets.bottom, d.space.tight) + d.space.tight,
             }}>
-            <TextInput
-              value={input}
-              onChangeText={setInput}
-              placeholder="Ask about your money…"
-              placeholderTextColor={theme.colors.muted}
-              style={{ flex: 1, color: theme.colors.text, fontFamily: theme.typography.body.fontFamily, fontSize: 15, paddingVertical: 8 }}
-              onSubmitEditing={() => void ask(input)}
-              returnKeyType="send"
-            />
+            <View>
+              <AppText variant="meta" style={{ color: d.color.mutedInk, marginBottom: d.space.tight }}>
+                Suggested questions
+              </AppText>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: d.size.chipGap, paddingRight: d.space.block }}>
+                {SUGGESTIONS.map((suggestion) => (
+                  <Chip key={suggestion} label={suggestion} onPress={() => void ask(suggestion)} />
+                ))}
+              </ScrollView>
+            </View>
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: d.space.related }}>
+              <View
+                style={{
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: d.color.mutedSurface,
+                  borderRadius: d.shape.input,
+                  borderWidth: 1,
+                  borderColor: d.color.outline,
+                  paddingHorizontal: d.size.fieldHorizontalInset,
+                  minHeight: d.size.field,
+                }}>
+                <TextInput
+                  value={input}
+                  onChangeText={setInput}
+                  placeholder="Ask about your money…"
+                  placeholderTextColor={d.color.mutedInk}
+                  accessibilityLabel="Ask about your money"
+                  onSubmitEditing={() => void ask(input)}
+                  returnKeyType="send"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    color: d.color.ink,
+                    ...d.type.body,
+                    paddingVertical: 0,
+                    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as unknown as object) : null),
+                  }}
+                />
+              </View>
+              <Pressable
+                onPress={() => void ask(input)}
+                disabled={!canSend}
+                accessibilityRole="button"
+                accessibilityLabel="Send question"
+                accessibilityState={{ disabled: !canSend, busy }}
+                android_ripple={{ color: d.color.ripple }}
+                style={({ pressed }) => ({
+                  width: d.size.touchTarget,
+                  height: d.size.touchTarget,
+                  borderRadius: d.shape.input,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: canSend ? d.color.primary : d.color.mutedSurface,
+                  borderWidth: 1,
+                  borderColor: canSend ? d.color.primary : d.color.outline,
+                  opacity: pressed ? 0.82 : 1,
+                })}>
+                <Ionicons name="arrow-up" size={d.size.iconRow} color={canSend ? d.color.onPrimary : d.color.mutedInk} accessible={false} />
+              </Pressable>
+            </View>
           </View>
-          <IconButton
-            icon="arrow-up"
-            onPress={() => void ask(input)}
-            accessibilityLabel="Send question"
-            color={busy || !input.trim() ? theme.colors.muted : theme.colors.accent.base}
-          />
         </View>
-      </View>
+      </Screen>
     </KeyboardAvoidingView>
   );
 }

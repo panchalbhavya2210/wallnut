@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useTheme } from '@/theme/theme';
@@ -9,7 +9,8 @@ const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 /**
  * Shared numeric pad for PIN entry (lock screen + PIN setup). Deliberately
- * minimal: no amount formatting, no decimal key.
+ * minimal: no amount formatting, no decimal key. Three equal columns, 8 dp
+ * gaps, 52 dp minimum keys and a labelled delete key (DESIGN.md §08).
  */
 export function PinPad({
   onDigit,
@@ -21,56 +22,66 @@ export function PinPad({
   disabled?: boolean;
 }) {
   const theme = useTheme();
+  const d = theme.design;
   const keyStyle = {
-    height: 54,
-    borderRadius: theme.radius.lg,
+    flex: 1,
+    minHeight: 52,
+    borderRadius: d.shape.input,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
-    backgroundColor: theme.colors.surfaceElevated,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.border,
+    backgroundColor: d.color.mutedSurface,
   };
 
   return (
-    <View style={{ gap: theme.spacing.sm, width: '100%', maxWidth: 300, alignSelf: 'center' }}>
+    <View style={{ gap: d.space.related, width: '100%', maxWidth: 300, alignSelf: 'center' }}>
       {[0, 1, 2].map((row) => (
-        <View key={row} style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
+        <View key={row} style={{ flexDirection: 'row', gap: d.space.related }}>
           {KEYS.slice(row * 3, row * 3 + 3).map((key) => (
             <Pressable
               key={key}
-              role="button"
               accessibilityRole="button"
               accessibilityLabel={`PIN key ${key}`}
               disabled={disabled}
               onPress={() => onDigit(key)}
-              android_ripple={{ color: theme.colors.ripple, borderless: true }}
-              style={({ pressed }) => [keyStyle, { flex: 1, opacity: pressed || disabled ? 0.6 : 1 }]}>
-              <AppText variant="title">{key}</AppText>
+              android_ripple={{ color: d.color.ripple }}
+              style={({ pressed }) => [
+                keyStyle,
+                { backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface, opacity: disabled ? 0.38 : 1 },
+              ]}>
+              <AppText variant="section" style={{ color: d.color.ink }}>
+                {key}
+              </AppText>
             </Pressable>
           ))}
         </View>
       ))}
-      <View style={{ flexDirection: 'row', gap: theme.spacing.sm }}>
+      <View style={{ flexDirection: 'row', gap: d.space.related }}>
         <View style={{ flex: 1 }} />
         <Pressable
-          role="button"
           accessibilityRole="button"
           accessibilityLabel="PIN key 0"
           disabled={disabled}
           onPress={() => onDigit('0')}
-          android_ripple={{ color: theme.colors.ripple, borderless: true }}
-          style={({ pressed }) => [keyStyle, { flex: 1, opacity: pressed || disabled ? 0.6 : 1 }]}>
-          <AppText variant="title">0</AppText>
+          android_ripple={{ color: d.color.ripple }}
+          style={({ pressed }) => [
+            keyStyle,
+            { backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface, opacity: disabled ? 0.38 : 1 },
+          ]}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            0
+          </AppText>
         </Pressable>
         <Pressable
-          role="button"
           accessibilityRole="button"
-          accessibilityLabel="PIN backspace"
+          accessibilityLabel="Delete last digit"
           disabled={disabled}
           onPress={onBackspace}
-          android_ripple={{ color: theme.colors.ripple, borderless: true }}
-          style={({ pressed }) => [keyStyle, { flex: 1, opacity: pressed || disabled ? 0.6 : 1 }]}>
-          <Ionicons name="backspace-outline" size={22} color={theme.colors.text} />
+          android_ripple={{ color: d.color.ripple }}
+          style={({ pressed }) => [
+            keyStyle,
+            { backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface, opacity: disabled ? 0.38 : 1 },
+          ]}>
+          <Ionicons name="backspace-outline" size={d.size.iconRow} color={d.color.ink} />
         </Pressable>
       </View>
     </View>

@@ -1,12 +1,12 @@
-import React, { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 
 import { useTheme } from '@/theme/theme';
-import { Card, IconName, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
-import { AppText, MoneyText } from '@/components/ui/text';
-import { Button, Chip } from '@/components/ui/controls';
+import { IconName, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { AppText } from '@/components/ui/text';
+import { Button, Chip, SegmentedControl } from '@/components/ui/controls';
 import { InfoBanner } from '@/components/ui/feedback';
 import { AmountField, DatePickerSheet, Field, PickerSheet } from '@/components/ui/sheets';
 import { useQuery } from '@/hooks/useQuery';
@@ -14,11 +14,17 @@ import { useMoney } from '@/hooks/useMoney';
 import { toast } from '@/stores/ui.store';
 import { createDebt, listPeople } from '@/services/debts.service';
 import { listAccounts } from '@/services/accounts.service';
-import { fromISODate, toISODate } from '@/utils/date';
+import { formatDayMonth, fromISODate, toISODate } from '@/utils/date';
+
+const DIRECTION_OPTIONS: { value: 'lent' | 'borrowed'; label: string }[] = [
+  { value: 'borrowed', label: 'I owe' },
+  { value: 'lent', label: 'They owe me' },
+];
 
 /** Record money lent or borrowed (creates the cash movement too). */
 export default function NewDebtScreen() {
   const theme = useTheme();
+  const d = theme.design;
   const money = useMoney();
   const params = useLocalSearchParams<{
     direction?: string;
@@ -40,13 +46,20 @@ export default function NewDebtScreen() {
   const [description, setDescription] = useState(() => params.description ?? '');
   const [datePicker, setDatePicker] = useState<'none' | 'date' | 'due'>('none');
   const [accountPicker, setAccountPicker] = useState(false);
+  const [personPicker, setPersonPicker] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const accounts = useQuery(() => listAccounts(), []);
   const people = useQuery(() => listPeople(), []);
 
+  const selectedAccount = accountId ? accounts.data?.find((account) => account.id === accountId) ?? null : null;
+  const selectedPersonId = people.data?.find((person) => person.name === personName.trim())?.id;
+
   const save = async () => {
+    if (busy) return;
     setBusy(true);
+    setError(null);
     try {
       if (!personName.trim()) throw new Error('Who is this with?');
       if (amount <= 0) throw new Error('Enter an amount.');
@@ -61,8 +74,8 @@ export default function NewDebtScreen() {
       });
       toast.success(direction === 'lent' ? 'Money lent recorded' : 'Borrowing recorded');
       router.back();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not save');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save');
     } finally {
       setBusy(false);
     }
@@ -70,53 +83,81 @@ export default function NewDebtScreen() {
 
   return (
     <ScrollScreen>
-      <ScreenHeader title={direction === 'lent' ? 'I lent money' : 'I borrowed money'} subtitle="Tracked outside income and spending" />
+      <ScreenHeader
+        title="New debt"
+        subtitle={
+          direction === 'lent'
+            ? 'They owe you — tracked outside income and spending'
+            : 'You owe them — tracked outside income and spending'
+        }
+      />
 
-      <View style={{ gap: theme.spacing.lg }}>
-        <Row gap="sm">
-          <Chip label="I lent" selected={direction === 'lent'} onPress={() => setDirection('lent')} />
-          <Chip label="I borrowed" selected={direction === 'borrowed'} onPress={() => setDirection('borrowed')} />
-        </Row>
+      <View style={{ gap: d.space.section }}>
+        <View style={{ gap: d.space.related }}>
+          <AppText variant="section" style={{ color: d.color.ink }}>
+            Direction
+          </AppText>
+          <SegmentedControl
+            options={DIRECTION_OPTIONS}
+            value={direction}
+            onChange={(next) => {
+              setDirection(next);
+              setError(null);
+            }}
+          />
+        </View>
 
-        <AmountField
-          label="Amount"
-          valueMinor={amount}
-          onChangeMinor={setAmount}
-          currencySymbol={money.currency === 'INR' ? '₹' : money.currency}
-        />
-
-        <Field label="Person" value={personName} onChangeText={setPersonName} placeholder="e.g. Rahul" />
-        {people.data && people.data.length > 0 ? (
-          <Row gap="sm" wrap>
-            {people.data.slice(0, 6).map((person) => (
-              <Chip key={person.id} label={person.name} onPress={() => setPersonName(person.name)} />
-            ))}
-          </Row>
-        ) : null}
-
-        <Field label="What for? (optional)" value={description} onChangeText={setDescription} placeholder="e.g. Trip deposit" />
-
-        <Row gap="sm" wrap>
-          <Chip label={`Date ${toISODate(date)}`} onPress={() => setDatePicker('date')} />
-          <Chip label={dueDate ? `Due ${toISODate(dueDate)}` : 'Add due date'} selected={Boolean(dueDate)} onPress={() => setDatePicker('due')} />
+        <View style={{ gap: d.space.block }}>
+          <AmountField
+            label="Amount"
+            valueMinor={amount}
+            onChangeMinor={setAmount}
+            currencySymbol={money.currency === 'INR' ? '₹' : money.currency}
+          />
+          <Field
+            label="Person"
+            value={personName}
+            onChangeText={(value) => {
+              setPersonName(value);
+              setError(null);
+            }}
+            placeholder="e.g. Rahul"
+          />
+          <Button
+            label="Choose a saved person"
+            variant="secondary"
+            icon="people-outline"
+            fullWidth
+            onPress={() => setPersonPicker(true)}
+          />
+          <PickerRow
+            icon="calendar-outline"
+            label="Date"
+            value={formatDayMonth(date)}
+            onPress={() => setDatePicker('date')}
+          />
+          <PickerRow
+            icon="calendar-outline"
+            label="Due date (optional)"
+            value={dueDate ? formatDayMonth(dueDate) : 'Not set'}
+            placeholder={!dueDate}
+            onPress={() => setDatePicker('due')}
+          />
           {dueDate ? <Chip label="Clear due date" onPress={() => setDueDate(null)} /> : null}
-        </Row>
-
-        <Pressable onPress={() => setAccountPicker(true)} android_ripple={{ color: theme.colors.ripple }}>
-          <Card>
-            <Row justify="space-between">
-              <View style={{ flex: 1 }}>
-                <AppText variant="bodySmall">
-                  {direction === 'lent' ? 'Money leaves from' : 'Money arrives into'}
-                </AppText>
-                <AppText variant="caption" tone="muted">
-                  {accountId ? accounts.data?.find((account) => account.id === accountId)?.name : 'No account — track only'}
-                </AppText>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={theme.colors.muted} />
-            </Row>
-          </Card>
-        </Pressable>
+          <PickerRow
+            icon="wallet-outline"
+            label={direction === 'lent' ? 'Money leaves from' : 'Money arrives into'}
+            value={selectedAccount?.name ?? 'No account — track only'}
+            placeholder={!selectedAccount}
+            onPress={() => setAccountPicker(true)}
+          />
+          <Field
+            label="What for? (optional)"
+            value={description}
+            onChangeText={setDescription}
+            placeholder="e.g. Trip deposit"
+          />
+        </View>
 
         <InfoBanner
           message={
@@ -126,13 +167,32 @@ export default function NewDebtScreen() {
           }
         />
 
-        <Button
-          label={direction === 'lent' ? 'Record lending' : 'Record borrowing'}
-          size="lg"
-          fullWidth
-          loading={busy}
-          onPress={save}
-        />
+        {error ? (
+          <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <InfoBanner
+              tone="negative"
+              title="Couldn't save this debt"
+              message={`${error} Your entries are still here.`}
+              actionLabel="Retry"
+              onAction={() => {
+                void save();
+              }}
+            />
+          </View>
+        ) : null}
+
+        <View style={{ gap: d.space.related }}>
+          <Button label="Cancel" variant="ghost" fullWidth onPress={() => router.back()} />
+          <Button
+            label={direction === 'lent' ? 'Record lending' : 'Record borrowing'}
+            fullWidth
+            loading={busy}
+            disabled={busy}
+            onPress={() => {
+              void save();
+            }}
+          />
+        </View>
       </View>
 
       <DatePickerSheet
@@ -141,6 +201,24 @@ export default function NewDebtScreen() {
         value={datePicker === 'due' ? dueDate ?? new Date() : date}
         onSelect={(value) => (datePicker === 'due' ? setDueDate(value) : setDate(value))}
         title={datePicker === 'due' ? 'Due date' : 'Date'}
+      />
+      <PickerSheet
+        visible={personPicker}
+        onClose={() => setPersonPicker(false)}
+        title="Choose a person"
+        items={(people.data ?? []).map((person) => ({
+          id: person.id,
+          label: person.name,
+          icon: 'person-outline' as IconName,
+        }))}
+        selectedId={selectedPersonId}
+        emptyTitle="No saved people yet"
+        emptyMessage="Type a name above to add someone new."
+        onSelect={(item) => {
+          setPersonName(item.label);
+          setPersonPicker(false);
+          setError(null);
+        }}
       />
       <PickerSheet
         visible={accountPicker}
@@ -162,5 +240,50 @@ export default function NewDebtScreen() {
         }}
       />
     </ScrollScreen>
+  );
+}
+
+function PickerRow({
+  icon,
+  label,
+  value,
+  placeholder,
+  onPress,
+}: {
+  icon: IconName;
+  label: string;
+  value: string;
+  placeholder?: boolean;
+  onPress: () => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${label}: ${value}`}
+      style={({ pressed }) => ({
+        minHeight: d.size.field,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: d.space.item,
+        paddingHorizontal: d.size.fieldHorizontalInset,
+        borderRadius: d.shape.input,
+        borderWidth: 1,
+        borderColor: d.color.outline,
+        backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+      })}>
+      <Ionicons name={icon} size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          {label}
+        </AppText>
+        <AppText variant="body" numberOfLines={1} style={{ color: placeholder ? d.color.mutedInk : d.color.ink }}>
+          {value}
+        </AppText>
+      </View>
+      <Ionicons name="chevron-forward" size={d.size.iconRow} color={d.color.mutedInk} accessible={false} />
+    </Pressable>
   );
 }

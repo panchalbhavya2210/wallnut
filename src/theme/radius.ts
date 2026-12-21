@@ -12,13 +12,13 @@ export const roundRadius = {
   full: 999,
 };
 
-/** Sharp-edged variant: panels read as rectangles, circles stay circular. */
+/** Contract boxy shape: moderate corners (8–12), never a zero-radius clip. */
 export const boxyRadius: typeof roundRadius = {
-  xs: 0,
-  sm: 2,
-  md: 4,
-  lg: 6,
-  xl: 8,
+  xs: 4,
+  sm: 8,
+  md: 8,
+  lg: 8,
+  xl: 12,
   xxl: 12,
   full: 999,
 };
