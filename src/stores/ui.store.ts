@@ -1,4 +1,15 @@
 import { create } from 'zustand';
+import { perf } from '@/utils/perf';
+
+/** Drawer open intent timestamp for dev perf timing. */
+export let drawerOpenIntentAt: number | null = null;
+export function markDrawerOpenIntent(): void {
+  drawerOpenIntentAt = perf.now();
+  perf.mark('drawer.open-intent');
+}
+export function consumeDrawerOpenIntent(): number | null {
+  return drawerOpenIntentAt;
+}
 
 export interface ToastMessage {
   id: number;
@@ -99,8 +110,14 @@ export const useUiStore = create<UiState>((set, get) => ({
     if (get().chartScrubbing !== scrubbing) set({ chartScrubbing: scrubbing });
   },
   setAccountScope: (accountId) => set({ accountScopeId: accountId }),
-  openDrawer: () => set({ drawerOpen: true }),
-  closeDrawer: () => set({ drawerOpen: false }),
+  openDrawer: () => {
+    markDrawerOpenIntent();
+    set({ drawerOpen: true });
+  },
+  closeDrawer: () => {
+    perf.mark('drawer.close-intent');
+    set({ drawerOpen: false });
+  },
   openNotifications: () => set({ notificationsOpen: true }),
   closeNotifications: () => set({ notificationsOpen: false }),
   setNativeDrawerOpen: (open) => {

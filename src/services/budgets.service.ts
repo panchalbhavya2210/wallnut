@@ -77,7 +77,7 @@ export async function createBudget(input: BudgetInput): Promise<Budget> {
     updatedAt: now,
   };
   await db.insert(budgets).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['budgets']);
   return row;
 }
 
@@ -99,13 +99,13 @@ export async function updateBudget(id: string, patch: Partial<BudgetInput> & { i
       updatedAt: Date.now(),
     })
     .where(eq(budgets.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['budgets']);
 }
 
 export async function deleteBudget(id: string): Promise<void> {
   const db = getDb();
   await db.delete(budgets).where(eq(budgets.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['budgets']);
 }
 
 /** The active window for a budget, anchored on `anchor` (default: today). */
@@ -215,10 +215,9 @@ function statusFor(percent: number, spent: number, amount: number): BudgetProgre
 
 export async function getBudgetProgressList(anchor = new Date()): Promise<BudgetProgress[]> {
   const list = await listBudgets();
-  const result: BudgetProgress[] = [];
-  for (const budget of list) {
-    result.push(await getBudgetProgress(budget, anchor));
-  }
+  // Budget progress reads are independent; run them together instead of one
+  // budget at a time (safe-to-spend waits on this list).
+  const result = await Promise.all(list.map((budget) => getBudgetProgress(budget, anchor)));
   return result.sort((a, b) => b.percent - a.percent);
 }
 

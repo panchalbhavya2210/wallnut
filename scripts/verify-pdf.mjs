@@ -30,7 +30,9 @@ mkdirSync(join(root, 'screenshots'), { recursive: true });
 mkdirSync(join(root, '.expo'), { recursive: true });
 
 const pad = (value) => String(value).padStart(2, '0');
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const ddmmyyyy = (date) => `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()}`;
+const ddMonYyyy = (date) => `${pad(date.getDate())} ${MONTHS_SHORT[date.getMonth()]} ${date.getFullYear()}`;
 const addDays = (baseDate, days) => new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + days);
 const formatIndian = (minor) =>
   new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(minor / 100);
@@ -356,6 +358,28 @@ writeFileSync(
   ),
 );
 
+// Synthetic statement with a leading serial-number column and month-name dates
+// (same table shape as some bank statements), plus wrapped description lines.
+const serialPdfPath = join(root, '.expo', 'pdf-serial.pdf');
+writeFileSync(
+  serialPdfPath,
+  buildPdf([
+    'Synthetic National Bank',
+    'Statement of Account',
+    `Statement Period: ${ddMonYyyy(periodStart)} to ${ddMonYyyy(periodEnd)}`,
+    'Date Description Chq./Ref. No. Withdrawal (Dr.) Deposit (Cr.) Balance',
+    '# Date Description Chq./Ref. No. Withdrawal (Dr.) Deposit (Cr.) Balance',
+    '- - Opening Balance - - 40,000.00',
+    `1 ${ddMonYyyy(tx1)} UPI/SYNTHETIC CAFE PAY/REF/011226 501122334455 450.00 39,550.00`,
+    `2 ${ddMonYyyy(tx2)} NEFT/SYNTHETIC PAYROLL IN/778899 700112233445 20,000.00 59,550.00`,
+    `3 ${ddMonYyyy(tx3)} CARD/SYNTHETIC BOOKS STORE 700223344556 1,250.00 58,300.00`,
+    'BRANCH/021226/10:15',
+    `4 ${ddMonYyyy(tx4)} REF-SYNTHETIC SHOP/AIRP/778899/Pay 991122334455 99.00 58,399.00`,
+    'Via Ra',
+    'Closing Balance 58,399.00',
+  ]),
+);
+
 /* ------------------------------ 3. PDF import flow ------------------------- */
 
 check('data screen opens', await go('/data', 'Import & export'));
@@ -591,6 +615,37 @@ await clickText('Day / Month / Year');
 await sleep(500);
 check('restoring the date order recognises both rows again', (await body()).includes('Recognised rows (2)'));
 await shot('phase9-pdf-signed-layout.png');
+
+/* ------------------- 9. Serial-number + month-date layout ------------------ */
+
+check('data screen reopens for serial-number layout', await go('/data', 'Import & export'));
+check('file chooser opens for serial-number PDF', await chooseFile('Import PDF statement', serialPdfPath));
+const serialOpen = await waitText('Confirm PDF columns', 25000);
+const serialText = await body();
+check(
+  'serial-number column + month-name dates are recognised',
+  serialOpen &&
+    serialText.includes('Recognised rows (4)') &&
+    serialText.includes('UPI/SYNTHETIC CAFE PAY/REF/011226') &&
+    serialText.includes('NEFT/SYNTHETIC PAYROLL'),
+);
+check(
+  'wrapped narration lines are folded into their transaction',
+  serialText.includes('CARD/SYNTHETIC BOOKS STORE 700223344556 BRANCH/021226/10:15') &&
+    serialText.includes('REF-SYNTHETIC SHOP/AIRP/778899/Pay 991122334455 Via Ra'),
+);
+check(
+  'both debit and credit rows are recognised in the serial layout',
+  serialText.includes('Money out') && serialText.includes('Money in') && serialText.includes('Withdrawal (Dr.)'),
+);
+await shot('phase9-pdf-serial-layout.png');
+await clickText('Preview import');
+const serialPreview = await waitText('No records saved yet', 15000);
+const serialPreviewText = await body();
+check(
+  'serial-layout PDF reaches the preview step',
+  serialPreview && serialPreviewText.includes('PDF statement') && serialPreviewText.includes(`₹${formatIndian(5839900)}`),
+);
 
 console.log('\nconsole errors:', errors.length ? Array.from(new Set(errors)).slice(0, 8) : 'none');
 const failed = results.filter((entry) => !entry.pass).length;

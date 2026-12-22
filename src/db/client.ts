@@ -4,6 +4,7 @@ import { migrate } from 'drizzle-orm/expo-sqlite/migrator';
 
 import migrationBundle from './migrations-bundle';
 import * as schema from './schema';
+import { measuredSqlite, perf } from '@/utils/perf';
 
 export const DATABASE_NAME = 'wallnut.db';
 
@@ -19,22 +20,25 @@ export type Database = ExpoSQLiteDatabase<typeof schema>;
 export async function initDatabase(): Promise<Database> {
   if (dbInstance) return dbInstance;
 
+  const stopInit = perf.timer('db.init', 'compute');
   const handle = await SQLite.openDatabaseAsync(DATABASE_NAME);
-  await handle.execAsync('PRAGMA journal_mode = WAL;');
-  await handle.execAsync('PRAGMA foreign_keys = ON;');
+  const measured = measuredSqlite(handle);
+  await measured.execAsync('PRAGMA journal_mode = WAL;');
+  await measured.execAsync('PRAGMA foreign_keys = ON;');
 
-  const database = drizzle(handle, { schema });
+  const database = drizzle(measured, { schema });
   await migrate(database, {
     journal: migrationBundle.journal as unknown as {
       entries: { idx: number; when: number; tag: string; breakpoints: boolean }[];
     },
     migrations: migrationBundle.migrations,
   });
-  await createViews(handle);
-  await handle.execAsync('PRAGMA foreign_keys = ON;');
+  await createViews(measured);
+  await measured.execAsync('PRAGMA foreign_keys = ON;');
 
-  sqlite = handle;
+  sqlite = measured;
   dbInstance = database;
+  stopInit();
   return database;
 }
 

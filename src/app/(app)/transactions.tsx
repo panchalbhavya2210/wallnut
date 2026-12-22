@@ -5,7 +5,6 @@ import {
   Platform,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   TextInput,
   View,
@@ -13,7 +12,6 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
-import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { Screen, IconName } from '@/components/ui/layout';
 import { AppText, MoneyText } from '@/components/ui/text';
@@ -26,9 +24,12 @@ import { SwipeableRow } from '@/components/ui/SwipeableRow';
 import { confirm } from '@/components/ui/confirm';
 import { CompactPeriodSheet, PeriodPill } from '@/components/PeriodPicker';
 import { useQuery, useDebouncedValue, useNow } from '@/hooks/useQuery';
+import { usePerfRender } from '@/hooks/usePerf';
 import { useMoney } from '@/hooks/useMoney';
+import { useDbStore, selectScopeVersion } from '@/stores/db.store';
 import { useSettingsStore } from '@/stores/settings.store';
 import { useUiStore, toast } from '@/stores/ui.store';
+import { perf } from '@/utils/perf';
 import { listAccounts, ACCOUNT_TYPE_LABELS } from '@/services/accounts.service';
 import { listCategories, buildCategoryTree } from '@/services/categories.service';
 import { addTagToTransactions, listTags } from '@/services/tags.service';
@@ -39,22 +40,26 @@ import {
   countTransactions,
   deleteTransaction,
   getDailyTransactionTotals,
-  listTransactions,
+  listTransactionsPage,
   markReviewed,
   summarizeTransactions,
+  type TransactionCursor,
   type TransactionFilters,
   type TransactionListItem,
 } from '@/services/transactions.service';
 import { fromISODate, getPeriodRange, toISODate, type PeriodPreset } from '@/utils/date';
 import {
   bucketKeyForDate,
+  flattenRecordGroups,
   groupRecords,
   RECORDS_GROUPING_LABELS,
   resolveRecordsGrouping,
   rowDateLabel,
   rowTimeLabel,
+  type RecordsFlatItem,
   type RecordsGrouping,
 } from '@/utils/records';
+import { mergeUniquePage } from '@/utils/pagination';
 import { BOTTOM_NAV_HEIGHT } from '@/utils/routes';
 
 /**
@@ -66,6 +71,8 @@ import { BOTTOM_NAV_HEIGHT } from '@/utils/routes';
 type TabKey = 'all' | 'expenses' | 'income' | 'transfers';
 
 const PAGE_SIZE = 60;
+
+type RecordsListItem = RecordsFlatItem<TransactionListItem>;
 
 /** Row badge copy for anything that wasn't typed by hand. */
 const CAPTURE_SOURCE_LABELS: Record<string, string> = {
@@ -80,9 +87,9 @@ const CAPTURE_SOURCE_LABELS: Record<string, string> = {
 };
 
 export default function TransactionsScreen() {
+  usePerfRender('TransactionsScreen');
   const theme = useTheme();
   const d = theme.design;
-  const layout = useDesignLayout();
   const money = useMoney();
   const now = useNow();
   const params = useLocalSearchParams<{
@@ -122,8 +129,29 @@ export default function TransactionsScreen() {
     from: params.from ? String(params.from) : undefined,
     to: params.to ? String(params.to) : undefined,
   }));
-  const [page, setPage] = useState(1);
   const [searchOpen, setSearchOpen] = useState(params.search === '1');
+
+  // Incremental cursor pagination state (Perf Overhaul Phase 2). Loaded rows
+  // are kept in a flat array and appended page by page; filter changes reset
+  // the cursor and generation so stale responses can never land.
+  const [items, setItems] = useState<TransactionListItem[]>([]);
+  const [nextCursor, setNextCursor] = useState<TransactionCursor | null>(null);
+  const [hasMorePages, setHasMorePages] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
+  const [listError, setListError] = useState<Error | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [focusTick, setFocusTick] = useState(0);
+  const generationRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const itemsRef = useRef<TransactionListItem[]>([]);
+  const focusedRef = useRef(true);
+  const dirtyRef = useRef(false);
+  const lastFilterKeyRef = useRef<string | null>(null);
+  const lastLoadedDayRef = useRef<string>('');
+  const lastRefreshTokenRef = useRef(0);
+  const lastDataVersionRef = useRef<number>(-1);
+  const baseFiltersRef = useRef<TransactionFilters>({});
 
   // Android back exits search before popping the route (§06 back layering).
   useEffect(() => {
@@ -153,7 +181,6 @@ export default function TransactionsScreen() {
         from: params.from ? String(params.from) : current.from,
         to: params.to ? String(params.to) : current.to,
       }));
-      setPage(1);
     }, [params.categoryId, params.merchantCanonical, params.uncategorised, params.from, params.to]),
   );
 
@@ -199,32 +226,163 @@ export default function TransactionsScreen() {
     [tabFilters, filters, customRange, range.start, range.end, debouncedSearch],
   );
 
-  const effectiveFilters: TransactionFilters = useMemo(
-    () => ({ ...baseFilters, limit: PAGE_SIZE * page, offset: 0, sort: 'date_desc' }),
-    [baseFilters, page],
-  );
+  const dataVersion = useDbStore((state) => selectScopeVersion(state, ['transactions', 'accounts', 'categories', 'tags']));
+  const filterKey = JSON.stringify(baseFilters);
 
-  const query = useQuery(() => listTransactions(effectiveFilters), [JSON.stringify(effectiveFilters)]);
+  useEffect(() => {
+    baseFiltersRef.current = baseFilters;
+  }, [baseFilters]);
 
-  const transfersInTotal = tab === 'transfers';
-  const summary = useQuery(
-    () => summarizeTransactions(baseFilters, { transfersInTotal }),
-    [JSON.stringify(baseFilters), transfersInTotal],
-  );
-  // Exact per-day totals, so group subtotals stay right even while the list is paged.
-  const daily = useQuery(
-    () => getDailyTransactionTotals(baseFilters, { transfersInTotal }),
-    [JSON.stringify(baseFilters), transfersInTotal],
-  );
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
+  // Focus tracking: refresh dirty screens when focused, never query while a
+  // kept-alive (blurred) Records screen is hidden.
   useFocusEffect(
     useCallback(() => {
-      setPage(1);
-      return () => undefined;
+      focusedRef.current = true;
+      setFocusTick((value) => value + 1);
+      return () => {
+        focusedRef.current = false;
+      };
     }, []),
   );
 
-  const rows = query.data ?? [];
+  const transfersInTotal = tab === 'transfers';
+  const summary = useQuery(
+    () => summarizeTransactions(baseFiltersRef.current, { transfersInTotal }),
+    [filterKey, transfersInTotal],
+    { scopes: ['transactions', 'accounts', 'categories', 'tags'], cacheKey: 'records.summary', name: 'records.summary' },
+  );
+  // Exact per-day totals, so group subtotals stay right even while the list is paged.
+  const daily = useQuery(
+    () => getDailyTransactionTotals(baseFiltersRef.current, { transfersInTotal }),
+    [filterKey, transfersInTotal],
+    { scopes: ['transactions', 'accounts', 'categories', 'tags'], cacheKey: 'records.daily', name: 'records.daily' },
+  );
+
+  // Cursor-paginated list loader. A single effect handles filter resets and
+  // invalidation/focus/manual refreshes; every request captures a generation
+  // number and stale responses are dropped.
+  useEffect(() => {
+    if (!focusedRef.current) {
+      dirtyRef.current = true;
+      return;
+    }
+    const currentDay = toISODate(new Date());
+    const filterChanged = lastFilterKeyRef.current !== filterKey;
+    const dayChanged = lastLoadedDayRef.current !== currentDay;
+    const dataVersionChanged = lastDataVersionRef.current !== dataVersion;
+    if (!filterChanged) {
+      const forced = refreshToken !== 0 && refreshToken !== lastRefreshTokenRef.current;
+      if (!forced && !dirtyRef.current && !dayChanged && !dataVersionChanged) return;
+    }
+    lastFilterKeyRef.current = filterKey;
+    lastLoadedDayRef.current = currentDay;
+    lastDataVersionRef.current = dataVersion;
+    dirtyRef.current = false;
+    lastRefreshTokenRef.current = refreshToken;
+    const generation = ++generationRef.current;
+    const filters = baseFiltersRef.current;
+    const previousCount = filterChanged ? 0 : itemsRef.current.length;
+    const targetCount = Math.max(PAGE_SIZE, previousCount);
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
+    if (filterChanged || previousCount === 0) {
+      setItems([]);
+      itemsRef.current = [];
+      setListLoading(true);
+    }
+    setListError(null);
+    const stopQuery = perf.timer('records.loadPage', 'query');
+    void (async () => {
+      try {
+        let collected: TransactionListItem[] = [];
+        let cursor: TransactionCursor | null = null;
+        let more = true;
+        while (collected.length < targetCount && more) {
+          const pageResult = await listTransactionsPage(
+            { ...filters, sort: 'date_desc', cursor },
+            { limit: PAGE_SIZE },
+          );
+          if (generationRef.current !== generation) return;
+          collected = collected.concat(pageResult.rows);
+          cursor = pageResult.nextCursor;
+          more = pageResult.hasMore && cursor !== null;
+          // Show the first page as soon as it arrives on a fresh/reset load.
+          if (collected.length >= PAGE_SIZE && filterChanged) {
+            // On fresh loads we still finish up to the initial PAGE_SIZE only.
+            break;
+          }
+        }
+        stopQuery();
+        if (generationRef.current !== generation) return;
+        // Deduplicate defensively by id (keyset paging should never overlap,
+        // but an insert at the page boundary must not render twice).
+        const seen = new Set<string>();
+        const nextItems = collected.filter((row) => {
+          if (seen.has(row.id)) return false;
+          seen.add(row.id);
+          return true;
+        });
+        itemsRef.current = nextItems;
+        setItems(nextItems);
+        setNextCursor(cursor);
+        setHasMorePages(more);
+        setListLoading(false);
+        setLoadingMore(false);
+        loadingMoreRef.current = false;
+      } catch (error: unknown) {
+        stopQuery();
+        if (generationRef.current !== generation) return;
+        const normalised = error instanceof Error ? error : new Error(String(error));
+        console.warn('[records] failed:', normalised.message);
+        setListError(normalised);
+        setListLoading(false);
+        setLoadingMore(false);
+        loadingMoreRef.current = false;
+      }
+    })();
+  }, [filterKey, dataVersion, refreshToken, focusTick]);
+
+  // Invalidation while blurred marks dirty; this effect captures scope bumps
+  // that happen while backgrounded without issuing SQL.
+  useEffect(() => {
+    if (!focusedRef.current) dirtyRef.current = true;
+  }, [dataVersion]);
+
+  const refreshList = useCallback(() => setRefreshToken((value) => value + 1), []);
+
+  const loadMore = useCallback(() => {
+    if (loadingMoreRef.current || !hasMorePages || !nextCursor || !focusedRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    const generation = generationRef.current;
+    const cursor = nextCursor;
+    const filters = baseFiltersRef.current;
+    void listTransactionsPage({ ...filters, sort: 'date_desc', cursor }, { limit: PAGE_SIZE })
+      .then((pageResult) => {
+        if (generationRef.current !== generation) return;
+        const existing = itemsRef.current;
+        const merged = mergeUniquePage(existing, pageResult.rows);
+        const nextItems = merged.rows;
+        itemsRef.current = nextItems;
+        setItems(nextItems);
+        setNextCursor(pageResult.nextCursor);
+        setHasMorePages(pageResult.hasMore && pageResult.nextCursor !== null);
+        setLoadingMore(false);
+        loadingMoreRef.current = false;
+      })
+      .catch((error: unknown) => {
+        if (generationRef.current !== generation) return;
+        console.warn('[records] loadMore failed:', error instanceof Error ? error.message : String(error));
+        setLoadingMore(false);
+        loadingMoreRef.current = false;
+      });
+  }, [hasMorePages, nextCursor]);
+
+  const rows = items;
   const resolvedGrouping = resolveRecordsGrouping(period, recordsGrouping);
 
   const bucketTotals = useMemo(() => {
@@ -239,16 +397,15 @@ export default function TransactionsScreen() {
     return map;
   }, [daily.data, resolvedGrouping]);
 
-  const groups = useMemo(
-    () =>
-      statementGroups
-        ? groupRecords(rows, resolvedGrouping, { now, transfersInTotal }).map((group) => {
-            const exact = bucketTotals.get(group.key);
-            return exact ? { ...group, total: exact.total, count: exact.count } : group;
-          })
-        : [{ key: 'all', grouping: resolvedGrouping, label: '', subtitle: '', rows, total: 0, count: rows.length }],
-    [rows, statementGroups, resolvedGrouping, now, transfersInTotal, bucketTotals],
-  );
+  const listData = useMemo<RecordsListItem[]>(() => {
+    const grouped = statementGroups
+      ? groupRecords(rows, resolvedGrouping, { now, transfersInTotal }).map((group) => {
+          const exact = bucketTotals.get(group.key);
+          return exact ? { ...group, total: exact.total, count: exact.count } : group;
+        })
+      : [{ key: 'all', grouping: resolvedGrouping, label: '', subtitle: '', rows, total: 0, count: rows.length }];
+    return flattenRecordGroups(grouped, { grouping: resolvedGrouping, includeHeaders: statementGroups });
+  }, [rows, statementGroups, resolvedGrouping, now, transfersInTotal, bucketTotals]);
 
   const activeFilterCount = countActiveFilters(filters);
 
@@ -264,19 +421,88 @@ export default function TransactionsScreen() {
     [tabFilters, range.start, range.end, debouncedSearch],
   );
 
-  const handleDelete = async (item: TransactionListItem) => {
-    if (confirmDeletion) {
-      const ok = await confirm({
-        title: 'Delete transaction?',
-        message: `${item.merchant ?? item.description ?? 'This transaction'} · ${money.format(item.amount)}`,
-        confirmLabel: 'Delete',
-        tone: 'danger',
-      });
-      if (!ok) return;
-    }
-    await deleteTransaction(item.id);
-    toast.show('Transaction deleted');
-  };
+  const handleDelete = useCallback(
+    async (item: TransactionListItem) => {
+      if (confirmDeletion) {
+        const ok = await confirm({
+          title: 'Delete transaction?',
+          message: `${item.merchant ?? item.description ?? 'This transaction'} · ${money.format(item.amount)}`,
+          confirmLabel: 'Delete',
+          tone: 'danger',
+        });
+        if (!ok) return;
+      }
+      await deleteTransaction(item.id);
+      toast.show('Transaction deleted');
+    },
+    [confirmDeletion, money],
+  );
+
+  const handleRowPress = useCallback(
+    (row: TransactionListItem) => {
+      if (selectionMode) toggleSelected(row.id);
+      else router.push(`/transaction/${row.id}` as never);
+    },
+    [selectionMode, toggleSelected],
+  );
+  const handleRowLongPress = useCallback(
+    (row: TransactionListItem) => {
+      setSelectionMode(true);
+      toggleSelected(row.id);
+    },
+    [setSelectionMode, toggleSelected],
+  );
+  const handleRowEdit = useCallback((row: TransactionListItem) => {
+    router.push(`/transaction/${row.id}?edit=1` as never);
+  }, []);
+  const handleRowDelete = useCallback(
+    (row: TransactionListItem) => {
+      void handleDelete(row);
+    },
+    [handleDelete],
+  );
+  const handleRowReviewed = useCallback((row: TransactionListItem) => {
+    void markReviewed([row.id], !row.isReviewed);
+    toast.show(row.isReviewed ? 'Marked unreviewed' : 'Marked reviewed');
+  }, []);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const renderItem = useCallback(
+    ({ item }: { item: RecordsListItem }) => {
+      if (item.kind === 'header') {
+        return <RecordsGroupHeader label={item.label} subtitle={item.subtitle} total={item.total} showTotal={item.showTotal} />;
+      }
+      return (
+        <View style={item.groupEnd ? { marginBottom: d.space.section } : undefined}>
+          <TransactionRow
+            row={item.row}
+            now={now}
+            showIcon={showIcons}
+            showDate={item.showDate}
+            selectionMode={selectionMode}
+            selected={selectedSet.has(item.row.id)}
+            onPress={handleRowPress}
+            onLongPress={handleRowLongPress}
+            onDelete={handleRowDelete}
+            onEdit={handleRowEdit}
+            onReviewed={handleRowReviewed}
+          />
+        </View>
+      );
+    },
+    [
+      d.space.section,
+      handleRowDelete,
+      handleRowEdit,
+      handleRowLongPress,
+      handleRowPress,
+      handleRowReviewed,
+      now,
+      selectedSet,
+      selectionMode,
+      showIcons,
+    ],
+  );
 
   const handleBulkDelete = async () => {
     const ok = await confirm({
@@ -401,7 +627,6 @@ export default function TransactionsScreen() {
             value={search}
             onChangeText={(value) => {
               setSearch(value);
-              setPage(1);
             }}
             placeholder="Search merchant, notes, category, tag…"
             placeholderTextColor={d.color.mutedInk}
@@ -441,7 +666,6 @@ export default function TransactionsScreen() {
             value={tab}
             onChange={(next) => {
               setTab(next);
-              setPage(1);
             }}
           />
           {scopeLabel || activeFilterCount > 0 ? (
@@ -458,7 +682,6 @@ export default function TransactionsScreen() {
                       merchantCanonical: undefined,
                       uncategorisedOnly: undefined,
                     }));
-                    setPage(1);
                   }}
                 />
               ) : null}
@@ -474,7 +697,6 @@ export default function TransactionsScreen() {
                 onPress={() => {
                   setSearch('');
                   setFilters({});
-                  setPage(1);
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="Clear all filters"
@@ -489,10 +711,10 @@ export default function TransactionsScreen() {
       ) : null}
 
       {/* List */}
-      {query.loading && rows.length === 0 ? (
+      {listError ? (
+        <ErrorBlock message={listError.message} onRetry={refreshList} />
+      ) : listLoading && rows.length === 0 ? (
         <LoadingBlock label="Loading transactions…" />
-      ) : query.error ? (
-        <ErrorBlock message={query.error.message} onRetry={query.refresh} />
       ) : rows.length === 0 ? (
         <EmptyState
           icon={search || activeFilterCount > 0 ? 'search-outline' : 'receipt-outline'}
@@ -514,79 +736,29 @@ export default function TransactionsScreen() {
         />
       ) : (
         <FlatList
-          data={groups}
+          data={listData}
           keyExtractor={(item) => item.key}
           style={{ flex: 1 }}
           contentContainerStyle={{ paddingBottom: BOTTOM_NAV_HEIGHT + d.space.section + 24 }}
           showsVerticalScrollIndicator={false}
-          initialNumToRender={8}
-          maxToRenderPerBatch={8}
-          windowSize={9}
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={7}
           removeClippedSubviews={Platform.OS === 'android'}
-          refreshControl={<RefreshControl refreshing={false} onRefresh={query.refresh} tintColor={d.color.mutedInk} />}
+          extraData={`${selectionMode}:${selectedIds.join(',')}`}
+          refreshControl={<RefreshControl refreshing={false} onRefresh={refreshList} tintColor={d.color.mutedInk} />}
           onEndReachedThreshold={0.4}
-          onEndReached={() => {
-            if (hasMore(summary.data?.count, rows.length) && !query.loading) setPage((value) => value + 1);
-          }}
-          renderItem={({ item: group }) => (
-            <View style={{ marginBottom: d.space.section }}>
-              {group.label ? (
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: d.space.related,
-                    minHeight: 40,
-                    paddingBottom: d.space.tight,
-                  }}>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <AppText variant="action" style={{ color: d.color.ink }} numberOfLines={1}>
-                      {group.label}
-                    </AppText>
-                    {group.subtitle ? (
-                      <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={1}>
-                        {group.subtitle}
-                      </AppText>
-                    ) : null}
-                  </View>
-                  {resolvedGrouping !== 'day' ? (
-                    <MoneyText
-                      amount={group.total}
-                      variant="money"
-                      tone={group.total < 0 ? 'negative' : group.total > 0 ? 'positive' : 'neutral'}
-                      showSign={group.total !== 0}
-                    />
-                  ) : null}
-                </View>
-              ) : null}
-              {group.rows.map((row) => (
-                <TransactionRow
-                  key={row.id}
-                  row={row}
-                  now={now}
-                  showIcon={showIcons}
-                  showDate={resolvedGrouping !== 'day'}
-                  selectionMode={selectionMode}
-                  selected={selectedIds.includes(row.id)}
-                  onPress={() => {
-                    if (selectionMode) toggleSelected(row.id);
-                    else router.push(`/transaction/${row.id}` as never);
-                  }}
-                  onLongPress={() => {
-                    setSelectionMode(true);
-                    toggleSelected(row.id);
-                  }}
-                  onDelete={() => handleDelete(row)}
-                  onEdit={() => router.push(`/transaction/${row.id}?edit=1` as never)}
-                  onReviewed={() => {
-                    void markReviewed([row.id], !row.isReviewed);
-                    toast.show(row.isReviewed ? 'Marked unreviewed' : 'Marked reviewed');
-                  }}
-                />
-              ))}
-            </View>
-          )}
+          onEndReached={loadMore}
+          ListFooterComponent={
+            loadingMore ? (
+              <View style={{ paddingVertical: d.space.block, alignItems: 'center' }}>
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  Loading more transactions…
+                </AppText>
+              </View>
+            ) : null
+          }
+          renderItem={renderItem}
         />
       )}
 
@@ -607,12 +779,10 @@ export default function TransactionsScreen() {
           previewFilters={previewFilters}
           onApply={(next) => {
             setFilters(next);
-            setPage(1);
             setShowFilters(false);
           }}
           onClear={() => {
             setFilters({});
-            setPage(1);
           }}
         />
       ) : null}
@@ -623,7 +793,6 @@ export default function TransactionsScreen() {
         value={period}
         onChange={(next: PeriodPreset) => {
           updateTransactions('transactions', { recordsPeriod: next });
-          setPage(1);
         }}
         monthStartDay={monthStartDay}
         grouping={recordsGrouping}
@@ -647,20 +816,62 @@ export default function TransactionsScreen() {
         }}
         onClearFilters={() => {
           setFilters({});
-          setPage(1);
         }}
       />
     </Screen>
   );
 }
 
-function hasMore(total: number | undefined, loaded: number): boolean {
-  return total !== undefined && loaded < total;
-}
+/* ------------------------------- Header ----------------------------------- */
+
+const RecordsGroupHeader = React.memo(function RecordsGroupHeader({
+  label,
+  subtitle,
+  total,
+  showTotal,
+}: {
+  label: string;
+  subtitle: string;
+  total: number;
+  showTotal: boolean;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: d.space.related,
+        minHeight: 40,
+        paddingBottom: d.space.tight,
+      }}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <AppText variant="action" style={{ color: d.color.ink }} numberOfLines={1}>
+          {label}
+        </AppText>
+        {subtitle ? (
+          <AppText variant="meta" style={{ color: d.color.mutedInk }} numberOfLines={1}>
+            {subtitle}
+          </AppText>
+        ) : null}
+      </View>
+      {showTotal ? (
+        <MoneyText
+          amount={total}
+          variant="money"
+          tone={total < 0 ? 'negative' : total > 0 ? 'positive' : 'neutral'}
+          showSign={total !== 0}
+        />
+      ) : null}
+    </View>
+  );
+});
 
 /* ------------------------------- Row -------------------------------------- */
 
-function TransactionRow({
+const TransactionRow = React.memo(function TransactionRow({
   row,
   now,
   showIcon,
@@ -679,11 +890,11 @@ function TransactionRow({
   showDate: boolean;
   selectionMode: boolean;
   selected: boolean;
-  onPress: () => void;
-  onLongPress: () => void;
-  onDelete: () => void;
-  onEdit: () => void;
-  onReviewed: () => void;
+  onPress: (row: TransactionListItem) => void;
+  onLongPress: (row: TransactionListItem) => void;
+  onDelete: (row: TransactionListItem) => void;
+  onEdit: (row: TransactionListItem) => void;
+  onReviewed: (row: TransactionListItem) => void;
 }) {
   const theme = useTheme();
   const d = theme.design;
@@ -703,7 +914,7 @@ function TransactionRow({
 
   const statusNode = !row.isReviewed ? (
     <Pressable
-      onPress={onReviewed}
+      onPress={() => onReviewed(row)}
       hitSlop={8}
       accessibilityRole="button"
       accessibilityLabel="Mark reviewed">
@@ -713,7 +924,7 @@ function TransactionRow({
     <StatusLabel label={captureLabel} tone="neutral" />
   ) : (
     <Pressable
-      onPress={onReviewed}
+      onPress={() => onReviewed(row)}
       hitSlop={10}
       accessibilityRole="button"
       accessibilityLabel="Mark unreviewed">
@@ -729,14 +940,14 @@ function TransactionRow({
         label: 'Edit',
         color: d.color.primary,
         background: d.color.focal,
-        onTrigger: onEdit,
+        onTrigger: () => onEdit(row),
       }}
       rightAction={{
         icon: 'trash-outline',
         label: 'Delete',
         color: d.color.expense,
         background: d.color.expenseSoft,
-        onTrigger: onDelete,
+        onTrigger: () => onDelete(row),
       }}>
       <LedgerRow
         leading={
@@ -756,14 +967,14 @@ function TransactionRow({
         status={statusNode}
         icon={showIcon ? icon : undefined}
         iconColor={color}
-        onPress={onPress}
-        onLongPress={onLongPress}
+        onPress={() => onPress(row)}
+        onLongPress={() => onLongPress(row)}
         selected={selected}
         accessibilityLabel={`${title}, ${row.isTransfer ? 'transfer' : row.amount < 0 ? 'expense' : 'income'}, ${timeLabel}${row.isReviewed ? '' : ', needs review'}`}
       />
     </SwipeableRow>
   );
-}
+});
 
 /* --------------------------- View options sheet ---------------------------- */
 

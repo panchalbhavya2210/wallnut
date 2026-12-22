@@ -75,14 +75,14 @@ const parseCount = (body) => {
 try {
   // Boot first: deep-linking before the first boot finishes races the redirect.
   await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 90_000 });
-  check('app boots', await waitForText('NET WORTH'));
+  check('app boots', await waitForText('Net worth'));
   await sleep(1800);
 
   await page.goto(`${base}/inbox`, { waitUntil: 'domcontentloaded' });
-  check('inbox renders', await waitForText('Financial Inbox'));
+  check('inbox renders', await waitForText('items need attention'));
   await sleep(2200);
   const first = await text();
-  check('priority sections render', /URGENT|ACTION REQUIRED|SUGGESTION|INFORMATION/.test(first));
+  check('priority sections render', /Urgent|Action required|Suggestion|Information/.test(first));
   check('items need attention', parseCount(first) > 0);
   if (parseCount(first) === 0) {
     console.log('  debug — inbox text:', JSON.stringify(first.slice(0, 1200)));

@@ -716,7 +716,7 @@ export async function ensureCategoryMonthlyWidget(): Promise<boolean> {
   });
 
   useSettingsStore.getState().update('dashboard', { categoryTrendsPlaced: true });
-  notifyDbChanged();
+  notifyDbChanged(['dashboard']);
   return true;
 }
 
@@ -782,7 +782,7 @@ export async function ensureQuickActionsWidget(): Promise<boolean> {
   });
 
   useSettingsStore.getState().update('dashboard', { quickActionsPlaced: true });
-  notifyDbChanged();
+  notifyDbChanged(['dashboard']);
   return true;
 }
 
@@ -811,7 +811,7 @@ export async function migrateDashboardLayout(): Promise<boolean> {
       isVisible: true,
     });
   }
-  notifyDbChanged();
+  notifyDbChanged(['dashboard']);
   return true;
 }
 
@@ -831,7 +831,7 @@ export async function seedDefaultDashboardWidgets(): Promise<void> {
       isVisible: true,
     });
   }
-  notifyDbChanged();
+  notifyDbChanged(['dashboard']);
 }
 
 /** Removes every row from every user table (Settings → Data → Delete all data). */

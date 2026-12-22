@@ -8,6 +8,7 @@ import { seedDefaultMerchantAliases } from '@/services/merchant.service';
 import { isDatabaseEmpty, migrateDashboardLayout, ensureSafeToSpendWidget, ensureCategoryMonthlyWidget, ensureQuickActionsWidget, seedDefaultDashboardWidgets, seedDemoData } from '@/services/seed.service';
 import { hydrateSettings, useSettingsStore } from '@/stores/settings.store';
 import { useBootstrapStore } from '@/stores/bootstrap.store';
+import { perf } from '@/utils/perf';
 
 /**
  * Application bootstrap, run once before the UI renders data:
@@ -60,7 +61,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 async function runBootstrap(): Promise<BootstrapResult> {
   const started = Date.now();
-  const stage = (label: string) => console.log(`[boot] ${label} ${Date.now() - started}ms`);
+  perf.mark('boot:current');
+  const stage = (label: string) => {
+    console.log(`[boot] ${label} ${Date.now() - started}ms`);
+    perf.mark(`boot:${label.replace(/\s+/g, '-')}`);
+    perf.record(`startup.${label.replace(/\s+/g, '_')}`, Date.now() - started, 'startup');
+  };
 
   await initDatabase();
   stage('database ready');
@@ -93,33 +99,11 @@ async function runBootstrap(): Promise<BootstrapResult> {
   }
 
   // Scheduled postings run at launch so the ledger stays current without a
-  // background service.
+  // background service. They are part of the critical path: balances shown
+  // after boot must already include due recurrences/installments.
   const recurring = await postDueRecurring();
   const installments = await postDueInstallments();
   stage('schedules posted');
-
-  // Mirror the reminder engine into real OS notifications (local only).
-  void syncReminderNotifications()
-    .then((result) => {
-      if (result.scheduled > 0) stage(`scheduled ${result.scheduled} notifications`);
-    })
-    .catch(() => undefined);
-
-  // One-time layout tidy-up for databases seeded before the spacing pass.
-  const tidied = await migrateDashboardLayout();
-  if (tidied) stage('dashboard layout tidied up');
-
-  // Add the Safe-to-Spend flagship card for dashboards created before it.
-  const addedSafeToSpend = await ensureSafeToSpendWidget();
-  if (addedSafeToSpend) stage('safe-to-spend widget added');
-
-  // Add the month-on-month Category Trends card for existing dashboards.
-  const addedCategoryTrends = await ensureCategoryMonthlyWidget();
-  if (addedCategoryTrends) stage('category trends widget added');
-
-  // Make sure the Quick Actions row (with Import) is on every dashboard.
-  const addedQuickActions = await ensureQuickActionsWidget();
-  if (addedQuickActions) stage('quick actions widget added');
 
   // Hand the "we posted things for you" facts to the UI so it can say so.
   useBootstrapStore.getState().setResult({
@@ -130,6 +114,8 @@ async function runBootstrap(): Promise<BootstrapResult> {
   });
 
   console.log(`[boot] complete in ${Date.now() - started}ms`);
+  perf.mark('boot:complete');
+  perf.record('startup.total', Date.now() - started, 'startup');
 
   return {
     databaseReady: true,
@@ -137,4 +123,51 @@ async function runBootstrap(): Promise<BootstrapResult> {
     postedRecurring: recurring.posted,
     postedInstallments: installments.posted,
   };
+}
+
+let deferredMaintenanceStarted = false;
+
+/**
+ * Non-critical startup work, scheduled after the first ready frame:
+ *   - local OS notification rescheduling
+ *   - one-time dashboard layout tidy-ups / widget placement migrations
+ * None of these are needed to paint accurate dashboard data, and deferring
+ * them removes several SQL round-trips from the cold-start critical path.
+ * Recurring posting, settings hydration, migrations and lock gating stay in
+ * `runBootstrap` before the UI is shown.
+ */
+export function scheduleDeferredMaintenance(): void {
+  if (deferredMaintenanceStarted) return;
+  deferredMaintenanceStarted = true;
+  setTimeout(() => {
+    void runDeferredMaintenance().catch((error) => {
+      console.warn('[boot] deferred maintenance failed', error);
+    });
+  }, 0);
+}
+
+async function runDeferredMaintenance(): Promise<void> {
+  const started = Date.now();
+  const stop = perf.timer('startup.deferredMaintenance', 'compute');
+  try {
+    // Mirror the reminder engine into real OS notifications (local only).
+    await syncReminderNotifications()
+      .then((result) => {
+        if (result.scheduled > 0) console.log(`[boot] scheduled ${result.scheduled} notifications`);
+      })
+      .catch(() => undefined);
+
+    const tidied = await migrateDashboardLayout();
+    if (tidied) console.log('[boot] dashboard layout tidied up');
+    const addedSafeToSpend = await ensureSafeToSpendWidget();
+    if (addedSafeToSpend) console.log('[boot] safe-to-spend widget added');
+    const addedCategoryTrends = await ensureCategoryMonthlyWidget();
+    if (addedCategoryTrends) console.log('[boot] category trends widget added');
+    const addedQuickActions = await ensureQuickActionsWidget();
+    if (addedQuickActions) console.log('[boot] quick actions widget added');
+    perf.mark('boot:deferred-complete');
+  } finally {
+    stop();
+    console.log(`[boot] deferred maintenance ${Date.now() - started}ms`);
+  }
 }

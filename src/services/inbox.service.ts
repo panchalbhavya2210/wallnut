@@ -7,7 +7,13 @@ import {
   type RecurringCandidate,
 } from '@/services/recurring.service';
 import { getGoalsProgress } from '@/services/goals.service';
-import { REVIEW_REASON_LABELS, getReviewQueue, reviewItemTitle } from '@/services/review.service';
+import {
+  REVIEW_REASON_LABELS,
+  getReviewQueue,
+  getUrgentReviewItems,
+  reviewItemTitle,
+  type ReviewItem,
+} from '@/services/review.service';
 import { getSharedBalances, listSharedExpenses } from '@/services/shared.service';
 import { addDays, differenceInCalendarDays, formatDayMonth, toISODate } from '@/utils/date';
 import {
@@ -77,25 +83,7 @@ export async function getInbox(): Promise<InboxItem[]> {
 
   /* ------------------------- Transactions (review queue) ------------------------ */
   for (const entry of review) {
-    const priority = reviewPriority(entry.reasons);
-    const reasonText = entry.reasons.map((reason) => REVIEW_REASON_LABELS[reason]).join(' · ');
-    const actions: InboxItem['actions'] = ['approve', 'open_transaction'];
-    if (entry.reasons.includes('uncategorised')) actions.unshift('set_category');
-    if (entry.reasons.includes('duplicate')) actions.push('delete_transaction');
-    items.push({
-      id: `transaction:${entry.id}`,
-      kind: 'transaction',
-      priority,
-      title: reviewItemTitle(entry),
-      detail: `${formatDayMonth(new Date(entry.date))} · ${entry.accountName ?? 'Account'} · ${reasonText}`,
-      amount: entry.amount,
-      date: entry.date,
-      icon: priority === 'urgent' ? 'alert-circle-outline' : 'receipt-outline',
-      href: `/transaction/${entry.id}`,
-      refKey: entry.id,
-      actions,
-      transactionId: entry.id,
-    });
+    items.push(reviewEntryToInboxItem(entry));
   }
 
   /* ---------------------------- Recurring candidates --------------------------- */
@@ -189,6 +177,44 @@ export async function getInbox(): Promise<InboxItem[]> {
 
   const active = items.filter((item) => !isInboxDismissed(dismissals, item.kind, item.refKey));
   return sortInboxItems(active);
+}
+
+/** Maps a review-queue entry to its Inbox item (shared by the full and urgent paths). */
+function reviewEntryToInboxItem(entry: ReviewItem): InboxItem {
+  const priority = reviewPriority(entry.reasons);
+  const reasonText = entry.reasons.map((reason) => REVIEW_REASON_LABELS[reason]).join(' · ');
+  const actions: InboxItem['actions'] = ['approve', 'open_transaction'];
+  if (entry.reasons.includes('uncategorised')) actions.unshift('set_category');
+  if (entry.reasons.includes('duplicate')) actions.push('delete_transaction');
+  return {
+    id: `transaction:${entry.id}`,
+    kind: 'transaction',
+    priority,
+    title: reviewItemTitle(entry),
+    detail: `${formatDayMonth(new Date(entry.date))} · ${entry.accountName ?? 'Account'} · ${reasonText}`,
+    amount: entry.amount,
+    date: entry.date,
+    icon: priority === 'urgent' ? 'alert-circle-outline' : 'receipt-outline',
+    href: `/transaction/${entry.id}`,
+    refKey: entry.id,
+    actions,
+    transactionId: entry.id,
+  };
+}
+
+/**
+ * Lightweight Home notice lookup: returns the single urgent inbox item without
+ * building the full attention queue (no recurring detection, upcoming/goals/
+ * shared scans, or non-urgent review rows). Urgent items come from duplicate
+ * pairs and incomplete transfers in the review queue.
+ */
+export async function getUrgentInboxItem(): Promise<InboxItem | null> {
+  const [review, dismissals] = await Promise.all([getUrgentReviewItems(5), listInboxDismissals()]);
+  const urgent = review
+    .map(reviewEntryToInboxItem)
+    .filter((item) => item.priority === 'urgent' && !isInboxDismissed(dismissals, item.kind, item.refKey));
+  if (urgent.length === 0) return null;
+  return sortInboxItems(urgent)[0] ?? null;
 }
 
 /** Counts only — used for badges and subtitles without rendering the list. */

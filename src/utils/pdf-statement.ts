@@ -5,18 +5,28 @@
  * native PDFBox / PDFKit on device) and hands this module plain text lines.
  * Nothing here touches the database, logs text, or keeps passwords.
  *
- * The text line layout is the classic Indian bank statement row:
+ * Designed to be forgiving about how different banks lay out a statement:
  *
- *   01/10/2026  UPI-SWIGGY-BANDRA  UTR123  1,249.00  1,23,751.00
+ *   - optional leading serial-number column (`1  01 Dec 2026 …`)
+ *   - day-first, month-first, ISO, named-month and compact dates
+ *   - separate debit/credit columns, one signed amount column, Dr/Cr/DB
+ *     markers, parentheses, currency prefixes
+ *   - rows split across several text lines (wrapped description / reference /
+ *     amount cells are assembled into one transaction block)
+ *   - running-balance inference so direction can be recovered even when a
+ *     debit/credit column loses its column position during text extraction
+ *   - optional opening/closing balance and statement period facts for
+ *     reconciliation
  *
  * Direction (debit vs credit) is resolved from the clearest evidence first:
  *   1. an explicit sign, parentheses, or Dr/Cr marker on the amount
  *   2. the running balance (balance delta equals ±amount)
  *   3. a conservative fallback to expense, recorded as a warning
  *
- * A confirmed column setup is saved as a per-bank template keyed by a
- * digit-stripped header signature, so the next statement from the same bank
- * skips the confirmation step.
+ * A confirmed column setup is saved as a per-bank template keyed by a stable
+ * header signature (brand text + table column shape, with dates/periods/
+ * account details stripped), so the next statement from the same bank skips
+ * the confirmation step — and a different bank starts fresh automatically.
  */
 
 import { toISODate } from '@/utils/date';
@@ -37,7 +47,7 @@ export interface PdfStatementTemplate extends PdfParseOptions {
   id: string;
   /** User-facing layout name, e.g. "HDFC Bank". */
   name: string;
-  /** Digit-stripped header signature used to auto-match future files. */
+  /** Normalised brand + column-shape signature used to auto-match future files. */
   signature: string;
   /** Detected table header in plain words (kept for display only). */
   header: string | null;
@@ -56,7 +66,7 @@ export interface PdfDetectedLayout extends PdfParseOptions {
 }
 
 export interface PdfParsedRow {
-  /** 1-based source line number. */
+  /** 1-based source line number where the transaction starts. */
   line: number;
   /** ISO date (YYYY-MM-DD). */
   date: string;
@@ -111,7 +121,8 @@ function isoFromParts(year: number, month: number, day: number): string | null {
 
 /**
  * Parses one date token. Accepts `dd/mm/yyyy`, `dd-mm-yyyy`, `dd.mm.yyyy`,
- * `dd/mm/yy`, `yyyy-mm-dd`, `dd Mon yyyy`, `dd-Mon-yy`, `Mon dd, yyyy`.
+ * `dd/mm/yy`, `yyyy-mm-dd`, `dd Mon yyyy`, `dd-Mon-25`, `dd/Mon/yyyy`,
+ * `Mon dd, yyyy` and compact `01Dec2026`.
  */
 export function parsePdfDateToken(raw: string, order: PdfDateOrder = 'dmy'): string | null {
   const token = raw.trim().replace(/,$/, '');
@@ -129,13 +140,19 @@ export function parsePdfDateToken(raw: string, order: PdfDateOrder = 'dmy'): str
     return isoFromParts(year, b, a);
   }
 
-  const dmyNamed = /^(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s](\d{2,4})$/.exec(token);
+  const compact = /^(\d{1,2})([A-Za-z]{3,9})(\d{2,4})$/.exec(token);
+  if (compact) {
+    const month = monthIndex(compact[2]!);
+    if (month >= 0) return isoFromParts(Number(compact[3]), month + 1, Number(compact[1]));
+  }
+
+  const dmyNamed = /^(\d{1,2})[-/\s]([A-Za-z]{3,9})\.?[-/\s](\d{2,4})$/.exec(token);
   if (dmyNamed) {
     const month = monthIndex(dmyNamed[2]!);
     if (month >= 0) return isoFromParts(Number(dmyNamed[3]), month + 1, Number(dmyNamed[1]));
   }
 
-  const mdyNamed = /^([A-Za-z]{3,9})[-\s](\d{1,2}),?[-\s](\d{2,4})$/.exec(token);
+  const mdyNamed = /^([A-Za-z]{3,9})\.?[-/\s](\d{1,2}),?[-/\s](\d{2,4})$/.exec(token);
   if (mdyNamed) {
     const month = monthIndex(mdyNamed[1]!);
     if (month >= 0) return isoFromParts(Number(mdyNamed[3]), month + 1, Number(mdyNamed[2]));
@@ -148,15 +165,13 @@ export function parsePdfDateToken(raw: string, order: PdfDateOrder = 'dmy'): str
 function matchDateAtStart(tokens: string[], order: PdfDateOrder): { iso: string; consumed: number } | null {
   if (tokens.length === 0) return null;
   const first = tokens[0]!;
-  // Single-token dates: numeric or `dd-Mon-yyyy`.
-  if (/^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$/.test(first) || /^\d{1,2}-[A-Za-z]{3,9}-\d{2,4}$/.test(first)) {
+  if (/\d/.test(first)) {
     const iso = parsePdfDateToken(first, order);
     if (iso) return { iso, consumed: 1 };
   }
-  // Three-token dates: `01 Oct 2026` / `01 Oct 26` / `Oct 01, 2026`.
   if (tokens.length >= 3) {
     const joined = `${tokens[0]} ${tokens[1]} ${tokens[2]}`;
-    if (/^(\d{1,2}|[A-Za-z]{3,9})\s/.test(joined)) {
+    if (/\d/.test(joined)) {
       const iso = parsePdfDateToken(joined, order);
       if (iso) return { iso, consumed: 3 };
     }
@@ -183,12 +198,12 @@ export function parsePdfMoneyToken(raw: string): ParsedMoneyToken | null {
     text = text.slice(1, -1);
   }
 
-  // Currency prefix.
+  // Currency prefix/suffix.
   text = text.replace(/^(?:₹|rs\.?|inr|\$|£|€)\s*/i, '');
   text = text.replace(/\s*(?:₹|rs\.?|inr)$/i, '');
 
-  // Attached or spaced Dr / Cr / DB marker.
-  const suffix = /\s*(dr|cr|db)\s*$/i.exec(text);
+  // Attached or spaced Dr / Cr / DB marker (optional trailing dot).
+  const suffix = /\s*(dr|cr|db)\.?\s*$/i.exec(text);
   if (suffix) {
     const marker = suffix[1]!.toLowerCase();
     explicit = explicit ?? (marker === 'cr' ? 'credit' : 'debit');
@@ -206,6 +221,10 @@ export function parsePdfMoneyToken(raw: string): ParsedMoneyToken | null {
 
   if (text.endsWith('-')) {
     explicit = explicit ?? 'debit';
+    text = text.slice(0, -1).trim();
+  }
+  if (text.endsWith('+')) {
+    explicit = explicit ?? 'credit';
     text = text.slice(0, -1).trim();
   }
 
@@ -231,6 +250,10 @@ function directionMarker(token: string): 'debit' | 'credit' | null {
   return null;
 }
 
+function isCurrencyToken(token: string): boolean {
+  return /^(?:₹|rs\.?|inr|\$|£|€)$/i.test(token.trim());
+}
+
 /** Signed minor units from a money token with an explicit hint (for balances). */
 function signedBalance(token: string): number | null {
   const parsed = parsePdfMoneyToken(token);
@@ -243,25 +266,64 @@ function signedBalance(token: string): number | null {
 type ColumnKey = 'date' | 'description' | 'debit' | 'credit' | 'balance' | 'reference' | 'amount';
 
 const COLUMN_KEYWORDS: { key: ColumnKey; label: string; patterns: RegExp[] }[] = [
-  { key: 'date', label: 'Date', patterns: [/\b(?:txn|transaction|value|post|posting)\s+date\b/i, /\bdate\b/i] },
+  {
+    key: 'date',
+    label: 'Date',
+    patterns: [/\b(?:txn|transaction|tran|value|post|posting)\s+date\b/i, /\bdate\b/i],
+  },
   {
     key: 'description',
     label: 'Description',
-    patterns: [/\btransaction remarks\b/i, /\btransaction details\b/i, /\bnarration\b/i, /\bparticulars\b/i, /\bdescription\b/i, /\bremarks\b/i],
+    patterns: [
+      /\btransaction\s+(?:remarks|details|description)\b/i,
+      /\bnarration\b/i,
+      /\bparticulars\b/i,
+      /\bdescription\b/i,
+      /\bremarks\b/i,
+      /\bdetails\b/i,
+      /\bpayee\b/i,
+    ],
   },
   {
     key: 'debit',
     label: 'Withdrawal',
-    patterns: [/\bwithdrawals?\s*(?:amt\.?|amount)?\b/i, /\bdebit\s*(?:amt\.?|amount)?\b/i, /\bpaid\s+out\b/i, /\bdr\b/i],
+    patterns: [
+      /\bwithdrawals?\s*(?:amt\.?|amount)?\b/i,
+      /\bdebits?\s*(?:amt\.?|amount)?\b/i,
+      /\bpaid\s+out\b/i,
+      /\bdr\.?\b/i,
+    ],
   },
   {
     key: 'credit',
     label: 'Deposit',
-    patterns: [/\bcredits?\s*(?:amt\.?|amount)?\b/i, /\bdeposits?\s*(?:amt\.?|amount)?\b/i, /\bpaid\s+in\b/i, /\bcr\b/i],
+    patterns: [
+      /\bcredits?\s*(?:amt\.?|amount)?\b/i,
+      /\bdeposits?\s*(?:amt\.?|amount)?\b/i,
+      /\bpaid\s+in\b/i,
+      /\bcr\.?\b/i,
+    ],
   },
-  { key: 'balance', label: 'Balance', patterns: [/\bclosing\s+balance\b/i, /\brunning\s+balance\b/i, /\bbalance\b/i] },
-  { key: 'reference', label: 'Reference', patterns: [/\bchq\.?\s*\/?\s*ref\.?\s*no\.?\b/i, /\bcheque\s+no\.?\b/i, /\bref\.?\s*no\.?\b/i, /\breference\b/i] },
-  { key: 'amount', label: 'Amount', patterns: [/\bamount\s*\(?\s*inr\s*\)?/i, /\bamount\b/i] },
+  {
+    key: 'balance',
+    label: 'Balance',
+    patterns: [/\bclosing\s+balance\b/i, /\brunning\s+balance\b/i, /\bbalance\b/i, /\bbal\.?\b/i],
+  },
+  {
+    key: 'reference',
+    label: 'Reference',
+    patterns: [
+      /\bchq\.?\s*\/?\s*ref\.?\s*no\.?\b/i,
+      /\bcheque\s+no\.?\b/i,
+      /\bref\.?\s*no\.?\b/i,
+      /\breference\b/i,
+    ],
+  },
+  {
+    key: 'amount',
+    label: 'Amount',
+    patterns: [/\bamount\s*\(?\s*inr\s*\)?/i, /\bamount\b/i, /\bamt\.?\b/i],
+  },
 ];
 
 interface HeaderMatch {
@@ -277,7 +339,7 @@ function findHeader(lines: string[]): HeaderMatch | null {
   let bestScore = 0;
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const line = lines[lineIndex]!.trim();
-    if (!line || line.length > 180) continue;
+    if (!line || line.length > 200) continue;
     const matched: { key: ColumnKey; label: string; index: number }[] = [];
     for (const column of COLUMN_KEYWORDS) {
       let matchIndex = -1;
@@ -299,13 +361,13 @@ function findHeader(lines: string[]): HeaderMatch | null {
     const score = matched.length + (hasDescription ? 1 : 0) + (hasBalance ? 1 : 0);
     if (score > bestScore) {
       const amountStyle: PdfAmountStyle = hasDebit && hasCredit ? 'debit-credit' : 'signed';
-      // A single "Amount" label alongside "Balance" is still signed-style;
-      // if only debit or only credit appears, treat it as signed too.
       bestScore = score;
       best = {
         lineIndex,
         line: line.replace(/\s+/g, ' '),
-        columns: matched.sort((a, b) => a.index - b.index),
+        columns: matched
+          .filter((entry) => !(entry.key === 'amount' && (hasDebit || hasCredit)))
+          .sort((a, b) => a.index - b.index),
         amountStyle,
         hasBalance,
       };
@@ -314,17 +376,41 @@ function findHeader(lines: string[]): HeaderMatch | null {
   return best;
 }
 
-/** Digit-stripped header signature so month-to-month files from one bank match. */
+/** Digit- and date-stripped normal form for stable header signatures. */
+function normalizedSignatureLine(line: string): string {
+  return line
+    .replace(/\d+/g, ' ')
+    .replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/gi, ' ')
+    .replace(/[^A-Za-z]+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Stable header signature: brand/title lines before the table header (dates,
+ * periods, account numbers and addresses removed) plus the table's column
+ * shape. Stays the same month-to-month for one bank and differs across banks.
+ */
 export function pdfHeaderSignature(lines: string[]): string {
   const header = findHeader(lines);
   const windowEnd = header?.lineIndex ?? Math.min(lines.length, 12);
-  const candidates = lines
-    .slice(0, windowEnd)
-    .map((line) => line.replace(/\d+/g, ' ').replace(/[^A-Za-z]+/g, ' ').trim().toLowerCase())
-    .filter((line) => line.length >= 3)
-    .slice(0, 5);
-  const signature = candidates.join(' ').replace(/\s+/g, ' ').trim().slice(0, 180);
-  return signature || 'pdf-statement';
+  const metadata = /\b(?:period|date|account|acct|page|customer|address|branch|ifsc|micr|email|phone|mobile|registered|corporate|office|gstin|cin|opening|closing|balance|brought|carried|from|to)\b/i;
+  const candidates: string[] = [];
+  for (let index = 0; index < windowEnd; index += 1) {
+    const raw = lines[index]!.replace(/\s+/g, ' ').trim();
+    if (!raw || metadata.test(raw)) continue;
+    const normalized = normalizedSignatureLine(raw);
+    if (!normalized || candidates.includes(normalized)) continue;
+    candidates.push(normalized);
+  }
+  // Prefer the institution/title line(s); an address or customer line that
+  // slipped past the metadata filter never changes the bank signature.
+  const branded = candidates.filter((line) => /\b(?:bank|credit\s+card|card|statement|finance|financial|payments?)\b/.test(line));
+  const chosen = (branded.length > 0 ? branded : candidates).slice(0, 3);
+  if (!header) return 'pdf-statement#none';
+  const columnShape = header.columns.map((column) => column.key).join('|');
+  const base = chosen.join(' ').slice(0, 120) || 'pdf-statement';
+  return `${base}#${columnShape}`;
 }
 
 function suggestedLayoutName(lines: string[]): string {
@@ -341,13 +427,72 @@ function suggestedLayoutName(lines: string[]): string {
   return 'Statement layout';
 }
 
+/** Uses unambiguous dates in the file (e.g. 12/25/2026 → mdy) to pick the order. */
+function inferDateOrder(lines: string[]): PdfDateOrder {
+  let dmyStrong = 0;
+  let mdyStrong = 0;
+  let ymdStrong = 0;
+  for (const line of lines.slice(0, 250)) {
+    const tokens = tokenizePdfLine(line);
+    for (let index = 0; index < Math.min(tokens.length, 4); index += 1) {
+      const token = tokens[index]!;
+      if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(token)) {
+        ymdStrong += 1;
+        break;
+      }
+      const numeric = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(token);
+      if (numeric) {
+        const a = Number(numeric[1]);
+        const b = Number(numeric[2]);
+        if (a > 12 && b <= 12) dmyStrong += 1;
+        else if (b > 12 && a <= 12) mdyStrong += 1;
+        break;
+      }
+      if (!/^#?\(?\d{1,4}[.)]?$/.test(token)) break;
+    }
+  }
+  if (mdyStrong > dmyStrong && mdyStrong >= ymdStrong) return 'mdy';
+  if (ymdStrong > dmyStrong && ymdStrong > mdyStrong) return 'ymd';
+  return 'dmy';
+}
+
+/** Infers table shape from the rows when a header line was not recognised. */
+function inferShapeFromRows(lines: string[]): { amountStyle: PdfAmountStyle; hasBalance: boolean } {
+  let twoMoneyRows = 0;
+  let signedRows = 0;
+  let rowsSeen = 0;
+  for (const line of lines.slice(0, 250)) {
+    const tokens = tokenizePdfLine(line);
+    if (tokens.length < 4) continue;
+    const start = matchDatedStart(tokens, 'dmy') ?? matchDatedStart(tokens, 'mdy');
+    if (!start) continue;
+    const money = tokens.slice(start.consumed).map((token) => parsePdfMoneyToken(token)).filter(Boolean);
+    if (money.length === 0) continue;
+    rowsSeen += 1;
+    if (money.length >= 2) twoMoneyRows += 1;
+    if (money.some((entry) => entry!.explicit !== null)) signedRows += 1;
+  }
+  if (rowsSeen === 0) return { amountStyle: 'signed', hasBalance: true };
+  return {
+    amountStyle: signedRows > 0 && twoMoneyRows === 0 ? 'signed' : twoMoneyRows > 0 ? 'debit-credit' : 'signed',
+    hasBalance: twoMoneyRows > 0,
+  };
+}
+
 export function detectPdfLayout(lines: string[]): PdfDetectedLayout {
   const header = findHeader(lines);
   const signature = pdfHeaderSignature(lines);
   const suggestedName = suggestedLayoutName(lines);
+  const dateOrder = inferDateOrder(lines);
+  const authoritativeDateOrder = dateOrder;
+  const inferredShape = header ? null : inferShapeFromRows(lines);
   const options: PdfParseOptions = header
-    ? { dateOrder: 'dmy', amountStyle: header.amountStyle, hasBalance: header.hasBalance }
-    : { dateOrder: 'dmy', amountStyle: 'signed', hasBalance: true };
+    ? { dateOrder: authoritativeDateOrder, amountStyle: header.amountStyle, hasBalance: header.hasBalance }
+    : {
+        dateOrder: authoritativeDateOrder,
+        amountStyle: inferredShape?.amountStyle ?? 'signed',
+        hasBalance: inferredShape?.hasBalance ?? true,
+      };
   return {
     ...options,
     signature,
@@ -362,7 +507,7 @@ export function findMatchingTemplate(
   templates: PdfStatementTemplate[],
   signature: string,
 ): PdfStatementTemplate | null {
-  if (!signature || signature === 'pdf-statement') return null;
+  if (!signature || signature.startsWith('pdf-statement')) return null;
   return templates.find((template) => template.signature === signature) ?? null;
 }
 
@@ -403,7 +548,7 @@ export function upsertPdfTemplate(
 /* --------------------------------- Parsing -------------------------------- */
 
 const PERIOD_DATE_RE =
-  /(?:\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}|\d{1,2}[-\s][A-Za-z]{3,9}[-\s]\d{2,4}|[A-Za-z]{3,9}[-\s]\d{1,2},?[-\s]\d{2,4})/g;
+  /(?:\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}|\d{1,2}[-\s][A-Za-z]{3,9}\.?,?[-\s]\d{2,4}|[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{2,4})/g;
 
 function detectCurrency(lines: string[]): string | null {
   const sample = lines.slice(0, 40).join(' ');
@@ -445,25 +590,74 @@ function detectBalanceLine(lines: string[], keyword: RegExp): number | null {
   return null;
 }
 
-function isSummaryLine(line: string): boolean {
-  return /\b(?:opening|closing|balance|brought\s+forward|carried\s+forward|total|subtotal|statement|page|generated|computer|registered|corporate|office|address|www\.|https?:|email|phone|gstin|disclaimer|terms|conditions|end\s+of|thank)\b|b\/f|c\/f/i.test(
+function isOpeningClosingLine(line: string): boolean {
+  return /\b(?:opening\s+bal(?:ance)?|closing\s+bal(?:ance)?|brought\s+forward|carried\s+forward)\b|\bb\/f\b|\bc\/f\b/i.test(
     line,
   );
 }
 
-function isContinuationCandidate(line: string, tokens: string[]): boolean {
-  if (!line || line.length > 120 || isSummaryLine(line)) return false;
-  if (!/^[A-Za-z0-9(]/.test(line)) return false;
-  // No money tokens and no date-like leading token.
-  if (tokens.some((token) => parsePdfMoneyToken(token) !== null)) return false;
-  if (/^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$/.test(tokens[0] ?? '')) return false;
-  return /[A-Za-z]{3,}/.test(line);
+function isBlockBoundary(line: string): boolean {
+  return (
+    isOpeningClosingLine(line) ||
+    /\b(?:total|subtotal|statement|page|generated|computer|registered|corporate|office|address|www\.|https?:|email|phone|mobile|gstin|disclaimer|terms|conditions|end\s+of|thank|continued)\b/i.test(
+      line,
+    )
+  );
+}
+
+interface DatedStart {
+  iso: string;
+  /** Tokens consumed at the start of the line (serial number + date + value date). */
+  consumed: number;
+}
+
+/** Matches an optional serial number column followed by a date (and value date). */
+function matchDatedStart(tokens: string[], order: PdfDateOrder): DatedStart | null {
+  let startIndex = 0;
+  let dateMatch = matchDateAtStart(tokens, order);
+  while (
+    !dateMatch &&
+    startIndex < 2 &&
+    tokens.length - startIndex >= 4 &&
+    /^(?:#|no\.?|\(?\d{1,4}[.)]?)$/i.test(tokens[startIndex]!)
+  ) {
+    startIndex += 1;
+    dateMatch = matchDateAtStart(tokens.slice(startIndex), order);
+  }
+  if (!dateMatch) return null;
+  let consumed = startIndex + dateMatch.consumed;
+  if (consumed < tokens.length) {
+    const second = matchDateAtStart(tokens.slice(consumed), order);
+    if (second) consumed += second.consumed;
+  }
+  return { iso: dateMatch.iso, consumed };
+}
+
+interface TrailingEntry {
+  index: number;
+  kind: 'money' | 'marker';
+  money?: ParsedMoneyToken;
+  marker?: 'debit' | 'credit';
+}
+
+interface TransactionBlock {
+  line: number;
+  date: string;
+  lines: { tokens: string[]; consumed: number }[];
+  rawLines: string[];
+}
+
+function formatMinorForWarning(minor: number): string {
+  const sign = minor < 0 ? '-' : '';
+  const absolute = Math.abs(Math.round(minor));
+  return `${sign}${Math.floor(absolute / 100)}.${String(absolute % 100).padStart(2, '0')}`;
 }
 
 /**
  * Parses statement lines into typed rows. Never throws on unexpected lines —
- * lines that do not look like transactions are ignored, and anything ambiguous
- * is reported in `warnings` instead of guessed silently.
+ * lines that do not look like transactions are ignored, blocks split across
+ * several lines are reassembled, and anything ambiguous is reported in
+ * `warnings` instead of guessed silently.
  */
 export function parsePdfStatement(lines: string[], options: PdfParseOptions): PdfParseResult {
   const header = findHeader(lines);
@@ -478,74 +672,51 @@ export function parsePdfStatement(lines: string[], options: PdfParseOptions): Pd
   let prevBalance: number | null = openingBalance;
   let directionFallbacks = 0;
 
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    const raw = lines[lineIndex] ?? '';
-    const line = cleanedLines[lineIndex]!;
-    if (!line) continue;
-    const tokens = tokenizePdfLine(raw);
-    if (tokens.length < 2) continue;
-
-    const dateMatch = matchDateAtStart(tokens, options.dateOrder);
-    if (!dateMatch) {
-      // A wrapped narration line directly under a transaction extends it.
-      if (rows.length > 0 && isContinuationCandidate(line, tokens)) {
-        const previous = rows[rows.length - 1]!;
-        previous.description = `${previous.description} ${line}`.trim();
-        previous.raw = `${previous.raw} ${line}`.trim();
-      }
-      continue;
-    }
-
-    let consumed = dateMatch.consumed;
-    // A second leading date (value/effective date) is common; skip it.
-    if (consumed < tokens.length) {
-      const second = matchDateAtStart(tokens.slice(consumed), options.dateOrder);
-      if (second) consumed += second.consumed;
-    }
-
-    // Walk trailing money tokens / direction markers from the end of the line.
-    interface TrailingEntry {
-      index: number;
-      kind: 'money' | 'marker';
-      money?: ParsedMoneyToken;
-      marker?: 'debit' | 'credit';
-    }
+  const flushBlock = (block: TransactionBlock): void => {
     const entries: TrailingEntry[] = [];
-    let cursor = tokens.length - 1;
-    while (cursor >= consumed) {
-      const token = tokens[cursor]!;
-      const marker = directionMarker(token);
-      if (marker) {
-        entries.unshift({ index: cursor, kind: 'marker', marker });
-        cursor -= 1;
-        continue;
+    const descriptionParts: string[] = [];
+
+    for (const blockLine of block.lines) {
+      const { tokens } = blockLine;
+      let cursor = tokens.length - 1;
+      const localEntries: Omit<TrailingEntry, 'index'>[] = [];
+      while (cursor >= blockLine.consumed) {
+        const token = tokens[cursor]!;
+        const marker = directionMarker(token);
+        if (marker) {
+          localEntries.unshift({ kind: 'marker', marker });
+          cursor -= 1;
+          continue;
+        }
+        const money = parsePdfMoneyToken(token);
+        if (money) {
+          localEntries.unshift({ kind: 'money', money });
+          cursor -= 1;
+          continue;
+        }
+        if (isCurrencyToken(token) && localEntries.some((entry) => entry.kind === 'money')) {
+          cursor -= 1;
+          continue;
+        }
+        break;
       }
-      const money = parsePdfMoneyToken(token);
-      if (money) {
-        entries.unshift({ index: cursor, kind: 'money', money });
-        cursor -= 1;
-        continue;
+      // A direction marker written just before the amount (`Dr 1,249.00`).
+      if (cursor >= blockLine.consumed) {
+        const marker = directionMarker(tokens[cursor]!);
+        if (marker && localEntries.some((entry) => entry.kind === 'money')) {
+          localEntries.unshift({ kind: 'marker', marker });
+          cursor -= 1;
+        }
       }
-      break;
-    }
-    // A direction marker written just before the amount (`Dr 1,249.00`).
-    if (cursor >= consumed) {
-      const marker = directionMarker(tokens[cursor]!);
-      if (marker && entries.some((entry) => entry.kind === 'money')) {
-        entries.unshift({ index: cursor, kind: 'marker', marker });
-        cursor -= 1;
+      for (const entry of localEntries) {
+        entries.push({ ...entry, index: entries.length });
       }
+      const description = tokens.slice(blockLine.consumed, cursor + 1).join(' ').replace(/\s+/g, ' ').trim();
+      if (description) descriptionParts.push(description);
     }
 
     const moneyEntries = entries.filter((entry) => entry.kind === 'money');
-    if (moneyEntries.length === 0) {
-      if (rows.length > 0 && isContinuationCandidate(line, tokens)) {
-        const previous = rows[rows.length - 1]!;
-        previous.description = `${previous.description} ${line}`.trim();
-        previous.raw = `${previous.raw} ${line}`.trim();
-      }
-      continue;
-    }
+    if (moneyEntries.length === 0) return;
 
     // Attach each marker to the nearest money token before it (else after it).
     const markerByMoneyIndex = new Map<number, 'debit' | 'credit'>();
@@ -561,7 +732,12 @@ export function parsePdfStatement(lines: string[], options: PdfParseOptions): Pd
     const amountEntry = useBalance ? moneyEntries[moneyEntries.length - 2]! : moneyEntries[moneyEntries.length - 1]!;
 
     const amountToken = amountEntry.money!;
-    const balanceValue = balanceEntry ? (balanceEntry.money!.explicit === 'debit' ? -balanceEntry.money!.minor : balanceEntry.money!.minor) : null;
+    if (amountToken.minor === 0) return;
+    const balanceValue = balanceEntry
+      ? balanceEntry.money!.explicit === 'debit'
+        ? -balanceEntry.money!.minor
+        : balanceEntry.money!.minor
+      : null;
     const attachedMarker = markerByMoneyIndex.get(amountEntry.index) ?? null;
     const explicit = amountToken.explicit ?? attachedMarker;
 
@@ -575,7 +751,7 @@ export function parsePdfStatement(lines: string[], options: PdfParseOptions): Pd
         directionSource = 'balance';
         if (direction && Math.abs(Math.abs(delta) - amountToken.minor) > 1) {
           warnings.push(
-            `Line ${lineIndex + 1}: balance moved by ${formatMinorForWarning(delta)} but the row amount is ${formatMinorForWarning(amountToken.minor)}.`,
+            `Line ${block.line}: balance moved by ${formatMinorForWarning(delta)} but the row amount is ${formatMinorForWarning(amountToken.minor)}.`,
           );
         }
       } else {
@@ -585,30 +761,63 @@ export function parsePdfStatement(lines: string[], options: PdfParseOptions): Pd
       }
     }
 
-    // `cursor` points at the last description token (trailing markers were walked past).
-    const description = tokens
-      .slice(consumed, cursor + 1)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
     const resolvedDirection: 'debit' | 'credit' = direction ?? 'debit';
     const signedAmount = resolvedDirection === 'debit' ? -amountToken.minor : amountToken.minor;
-    if (amountToken.minor === 0) continue;
+    const description = descriptionParts.join(' ').replace(/\s+/g, ' ').trim() || 'Statement row';
 
     rows.push({
-      line: lineIndex + 1,
-      date: dateMatch.iso,
+      line: block.line,
+      date: block.date,
       amount: signedAmount,
-      description: description || 'Statement row',
-      raw: line,
+      description,
+      raw: block.rawLines.join(' ').replace(/\s+/g, ' ').trim(),
       direction: resolvedDirection,
       balance: balanceValue,
       directionSource,
     });
 
     if (balanceValue !== null) prevBalance = balanceValue;
+  };
+
+  let pending: TransactionBlock | null = null;
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const raw = lines[lineIndex] ?? '';
+    const line = cleanedLines[lineIndex]!;
+    if (!line) continue;
+    const tokens = tokenizePdfLine(raw);
+    if (tokens.length === 0) continue;
+
+    // Summary rows carry balances/totals, not transactions — even when a date
+    // precedes them in some bank layouts.
+    if (isOpeningClosingLine(line)) {
+      if (pending) flushBlock(pending);
+      pending = null;
+      continue;
+    }
+
+    const dated = isBlockBoundary(line) ? null : matchDatedStart(tokens, options.dateOrder);
+    if (dated) {
+      if (pending) flushBlock(pending);
+      pending = {
+        line: lineIndex + 1,
+        date: dated.iso,
+        lines: [{ tokens, consumed: dated.consumed }],
+        rawLines: [line],
+      };
+      continue;
+    }
+
+    if (pending && !isBlockBoundary(line)) {
+      pending.lines.push({ tokens, consumed: 0 });
+      pending.rawLines.push(line);
+      continue;
+    }
+
+    if (pending) flushBlock(pending);
+    pending = null;
   }
+  if (pending) flushBlock(pending);
 
   if (directionFallbacks > 0) {
     warnings.push(
@@ -635,12 +844,6 @@ export function parsePdfStatement(lines: string[], options: PdfParseOptions): Pd
       currency,
     },
   };
-}
-
-function formatMinorForWarning(minor: number): string {
-  const sign = minor < 0 ? '-' : '';
-  const absolute = Math.abs(Math.round(minor));
-  return `${sign}${Math.floor(absolute / 100)}.${String(absolute % 100).padStart(2, '0')}`;
 }
 
 /* ------------------------------ Record mapping ----------------------------- */
@@ -692,7 +895,9 @@ export function statementMetaFromPdf(result: PdfParseResult, fileName?: string |
     accountNumber: null,
     accountType: null,
     currency: result.facts.currency,
-    periodStart: result.facts.periodStart ?? (result.rows.length > 0 ? result.rows.reduce((min, row) => (row.date < min ? row.date : min), result.rows[0]!.date) : null),
+    periodStart:
+      result.facts.periodStart ??
+      (result.rows.length > 0 ? result.rows.reduce((min, row) => (row.date < min ? row.date : min), result.rows[0]!.date) : null),
     periodEnd: result.facts.periodEnd ?? result.facts.closingAsOf,
     closingBalance: result.facts.closingBalance,
     closingAsOf: result.facts.closingAsOf,

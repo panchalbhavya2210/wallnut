@@ -83,7 +83,7 @@ export async function seedDefaultMerchantAliases(): Promise<void> {
       createdAt: now,
     })),
   );
-  notifyDbChanged();
+  notifyDbChanged(['merchants']);
 }
 
 export async function listMerchantAliases(): Promise<MerchantAlias[]> {
@@ -106,13 +106,13 @@ export async function upsertMerchantAlias(pattern: string, displayName: string):
       createdAt: Date.now(),
     });
   }
-  notifyDbChanged();
+  notifyDbChanged(['merchants']);
 }
 
 export async function deleteMerchantAlias(id: string): Promise<void> {
   const db = getDb();
   await db.delete(merchantAliases).where(eq(merchantAliases.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['merchants']);
 }
 
 /** JS-side canonicalization for single values (used when displaying a merchant). */

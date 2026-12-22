@@ -13,6 +13,7 @@ import { getNetWorthSummary } from '@/services/analytics.service';
 import { useDbStore } from '@/stores/db.store';
 import { useSettingsStore } from '@/stores/settings.store';
 import { useUiStore } from '@/stores/ui.store';
+import { perf } from '@/utils/perf';
 import type { IconName } from './ui/layout';
 
 /**
@@ -108,19 +109,42 @@ interface DrawerSummary {
  * query during the slide animation.
  */
 let drawerSummary: DrawerSummary | null = null;
+let drawerSummaryRevision: number | null = null;
 let drawerSummaryRequest: Promise<DrawerSummary> | null = null;
+let drawerSummaryRequestRevision: number | null = null;
+let drawerSummaryScopeVersion: number | null = null;
+
+const DRAWER_SCOPES = ['accounts', 'transactions', 'debts', 'shared'] as const;
 
 function loadDrawerSummary(): Promise<DrawerSummary> {
-  if (drawerSummaryRequest) return drawerSummaryRequest;
-  drawerSummaryRequest = getNetWorthSummary()
+  const revision = useDbStore.getState().revision;
+  const scopeVersion = useDbStore.getState().domainVersions.accounts
+    + useDbStore.getState().domainVersions.transactions
+    + useDbStore.getState().domainVersions.debts
+    + useDbStore.getState().domainVersions.shared;
+  if (drawerSummary && drawerSummaryRevision === revision && drawerSummaryScopeVersion === scopeVersion) {
+    return Promise.resolve(drawerSummary);
+  }
+  if (drawerSummaryRequest && drawerSummaryRequestRevision === revision) return drawerSummaryRequest;
+  const stop = perf.timer('drawer.summaryLoad', 'query');
+  const request = getNetWorthSummary()
     .then((summary) => {
-      drawerSummary = { netWorth: summary.netWorth, count: summary.accounts.length };
-      return drawerSummary;
+      const next = { netWorth: summary.netWorth, count: summary.accounts.length };
+      drawerSummary = next;
+      drawerSummaryRevision = revision;
+      drawerSummaryScopeVersion = scopeVersion;
+      return next;
     })
     .finally(() => {
-      drawerSummaryRequest = null;
+      if (drawerSummaryRequest === request) {
+        drawerSummaryRequest = null;
+        drawerSummaryRequestRevision = null;
+      }
+      stop();
     });
-  return drawerSummaryRequest;
+  drawerSummaryRequest = request;
+  drawerSummaryRequestRevision = revision;
+  return request;
 }
 
 /** Called while the drawer is closed so opening it never starts SQLite work. */
@@ -130,13 +154,20 @@ export function prefetchDrawerSummary(): void {
 
 function useDrawerSummary(active: boolean): DrawerSummary | null {
   const revision = useDbStore((state) => state.revision);
-  const [summary, setSummary] = useState<DrawerSummary | null>(drawerSummary);
+  const scopeVersion = useDbStore(
+    (state) => DRAWER_SCOPES.reduce((sum, domain) => sum + (state.domainVersions[domain] ?? 0), 0),
+  );
+  const [summary, setSummary] = useState<DrawerSummary | null>(() =>
+    drawerSummary && drawerSummaryRevision === revision && drawerSummaryScopeVersion === scopeVersion ? drawerSummary : null,
+  );
 
   useEffect(() => {
+    const cachedFresh =
+      drawerSummary !== null && drawerSummaryRevision === revision && drawerSummaryScopeVersion === scopeVersion;
+    if (cachedFresh) return;
     // While the menu is open and cached, never start a query: a write elsewhere
     // must not turn into jank in the middle of the slide. If the cache is cold
-    // when the drawer opens, wait past the 260 ms slide before reading.
-    if (active && drawerSummary) return;
+    // or stale when the drawer opens, wait past the 260 ms slide before reading.
     let cancelled = false;
     const delay = active ? 300 : 450;
     const timer = setTimeout(() => {
@@ -150,9 +181,11 @@ function useDrawerSummary(active: boolean): DrawerSummary | null {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [active, revision]);
+  }, [active, revision, scopeVersion]);
 
-  return summary;
+  const cachedFresh =
+    drawerSummary !== null && drawerSummaryRevision === revision && drawerSummaryScopeVersion === scopeVersion;
+  return cachedFresh ? drawerSummary : summary;
 }
 
 export function DrawerMenu({

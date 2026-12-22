@@ -171,6 +171,12 @@ export const transactions = sqliteTable(
     index('transactions_fingerprint_idx').on(table.fingerprint),
     index('transactions_transfer_account_idx').on(table.transferAccountId),
     index('transactions_import_batch_idx').on(table.importBatchId),
+    // Indexes matching hot query patterns (Perf Overhaul Phase 6): the
+    // deterministic Records keyset ordering and review-queue flag lookups.
+    // Deliberately minimal — wider covering/composite indexes increased write
+    // amplification and were not chosen by the planner for analytics views.
+    index('transactions_date_order_idx').on(table.date, table.createdAt, table.id),
+    index('transactions_reviewed_date_idx').on(table.isReviewed, table.date),
   ],
 );
 

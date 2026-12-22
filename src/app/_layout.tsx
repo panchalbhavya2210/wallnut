@@ -10,7 +10,7 @@ import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
 import { useFonts } from 'expo-font';
 import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
 
-import { bootstrapApp } from '@/db/bootstrap';
+import { bootstrapApp, scheduleDeferredMaintenance } from '@/db/bootstrap';
 import { ThemeProvider, useTheme } from '@/theme/theme';
 import { PaperThemeProvider } from '@/components/ui/paper';
 import { AppText } from '@/components/ui/text';
@@ -31,10 +31,14 @@ import { useLockStore } from '@/stores/lock.store';
 import { useSettingsStore } from '@/stores/settings.store';
 import { useUiStore } from '@/stores/ui.store';
 import { useWidgetAutoRefresh } from '@/widgets/useWidgetAutoRefresh';
+import { usePerfRender } from '@/hooks/usePerf';
+import { perf } from '@/utils/perf';
+import { PerfRouteTracker } from '@/components/PerfRouteTracker';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 export default function RootLayout() {
+  usePerfRender('RootLayout');
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [fontsLoaded, fontError] = useFonts({
@@ -48,7 +52,17 @@ export default function RootLayout() {
     let cancelled = false;
     bootstrapApp()
       .then(() => {
-        if (!cancelled) setReady(true);
+        if (!cancelled) {
+          // Apply app-lock gating BEFORE the first ready render so no private
+          // financial screen paints underneath the lock overlay.
+          const security = useSettingsStore.getState().security;
+          if (security.appLock && canUnlock(security, Platform.OS === 'web' ? 'web' : 'native')) {
+            useLockStore.getState().lock();
+          }
+          perf.mark('boot:ui-ready');
+          setReady(true);
+          scheduleDeferredMaintenance();
+        }
       })
       .catch((bootError: unknown) => {
         if (!cancelled) {
@@ -86,14 +100,13 @@ export default function RootLayout() {
   // Keep Android home-screen widgets in sync with every ledger/setting change.
   useWidgetAutoRefresh(ready);
 
-  // Lock on launch when the setting is on and there is a way back in.
+  // Dev-only synthetic benchmark tools (never loaded in production builds).
   useEffect(() => {
-    if (!ready) return;
-    const security = useSettingsStore.getState().security;
-    if (security.appLock && canUnlock(security, Platform.OS === 'web' ? 'web' : 'native')) {
-      useLockStore.getState().lock();
-    }
-  }, [ready]);
+    if (!perf.enabled) return;
+    void import('@/services/perf-benchmark.service')
+      .then((module) => module.registerPerfBenchmarkTools())
+      .catch(() => undefined);
+  }, []);
 
   // Auto-lock after time in the background (0 minutes = immediately).
   useEffect(() => {
@@ -154,6 +167,7 @@ export default function RootLayout() {
                     {locked ? null : <RootBottomNav />}
                     <ToastHost />
                     <ConfirmHost />
+                    {perf.enabled ? <PerfRouteTracker /> : null}
                     {locked ? null : <RootNotificationPanel />}
                     {locked ? null : <GlobalDrawer />}
                     {locked ? null : <DrawerSummaryPrefetcher />}

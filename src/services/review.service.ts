@@ -54,11 +54,19 @@ export async function getReviewQueue(limit = 100): Promise<ReviewItem[]> {
   const average = Number(avgRow?.avg ?? 0);
   const largeThreshold = Math.max(average * 6, 1_000_000);
 
-  const duplicateRows = await sqlite.getAllAsync<{ fingerprint: string; count: number }>(
-    `SELECT fingerprint, count(*) AS count FROM transactions
-     WHERE fingerprint IS NOT NULL GROUP BY fingerprint HAVING count(*) > 1`,
+  const duplicateRows = await sqlite.getAllAsync<{ fingerprint: string; id: string }>(
+    `SELECT fingerprint, id FROM transactions
+     WHERE fingerprint IS NOT NULL
+       AND fingerprint IN (SELECT fingerprint FROM transactions WHERE fingerprint IS NOT NULL GROUP BY fingerprint HAVING count(*) > 1)
+     ORDER BY id ASC`,
   );
-  const duplicateFingerprints = new Set(duplicateRows.map((row) => row.fingerprint));
+  const duplicateIdsByFingerprint = new Map<string, string[]>();
+  for (const row of duplicateRows) {
+    const bucket = duplicateIdsByFingerprint.get(row.fingerprint) ?? [];
+    bucket.push(row.id);
+    duplicateIdsByFingerprint.set(row.fingerprint, bucket);
+  }
+  const duplicateFingerprints = new Set(duplicateIdsByFingerprint.keys());
 
   const rows = await sqlite.getAllAsync<{
     id: string;
@@ -101,11 +109,10 @@ export async function getReviewQueue(limit = 100): Promise<ReviewItem[]> {
   const duplicateIds = new Map<string, string>();
   for (const row of rows) {
     if (!row.fingerprint || !duplicateFingerprints.has(row.fingerprint)) continue;
-    const twin = await sqlite.getFirstAsync<{ id: string }>(
-      `SELECT id FROM transactions WHERE fingerprint = ? AND id <> ? LIMIT 1`,
-      [row.fingerprint, row.id],
-    );
-    if (twin) duplicateIds.set(row.id, twin.id);
+    // Resolved in memory from the batched fingerprint query — this used to run
+    // one SELECT per duplicate row (N+1) on every review refresh.
+    const twin = duplicateIdsByFingerprint.get(row.fingerprint)?.find((id) => id !== row.id);
+    if (twin) duplicateIds.set(row.id, twin);
   }
 
   const items: ReviewItem[] = [];
@@ -138,6 +145,77 @@ export async function getReviewQueue(limit = 100): Promise<ReviewItem[]> {
     (item.reasons.includes('transfer_incomplete') ? 3 : 0) +
     (item.reasons.includes('large') ? 2 : 0) +
     (item.reasons.includes('unreviewed') ? 1 : 0);
+  return items.sort((a, b) => weight(b) - weight(a) || b.date.localeCompare(a.date));
+}
+
+/**
+ * Lightweight urgent-only review lookup for the Home urgent notice: only
+ * duplicate pairs and transfers missing their destination can be urgent
+ * (see `reviewPriority`). Skips the average scan, wide predicates, large-amount
+ * flags and non-urgent review rows entirely.
+ */
+export async function getUrgentReviewItems(limit = 5): Promise<ReviewItem[]> {
+  const sqlite = getSqlite();
+  const now = Date.now();
+  const rows = await sqlite.getAllAsync<{
+    id: string;
+    date: string;
+    merchant: string | null;
+    description: string | null;
+    amount: number;
+    type: string;
+    account_name: string | null;
+    category_name: string | null;
+    is_transfer: number;
+    transfer_account_id: string | null;
+    fingerprint: string | null;
+    twin_id: string | null;
+  }>(
+    `SELECT t.id, t.date, t.merchant, t.description, t.amount, t.type,
+            c.name AS category_name, a.name AS account_name,
+            t.is_transfer, t.transfer_account_id, t.fingerprint,
+            (SELECT t2.id FROM transactions t2
+              WHERE t2.fingerprint = t.fingerprint AND t2.id <> t.id
+              LIMIT 1) AS twin_id
+     FROM transactions t
+     LEFT JOIN categories c ON c.id = t.category_id
+     LEFT JOIN accounts a ON a.id = t.account_id
+     WHERE (
+        (t.is_transfer = 1 AND t.transfer_account_id IS NULL)
+        OR t.fingerprint IN (
+          SELECT fingerprint FROM transactions
+          WHERE fingerprint IS NOT NULL GROUP BY fingerprint HAVING count(*) > 1
+        )
+     )
+     AND t.id NOT IN (
+       SELECT ref_key FROM inbox_dismissals
+       WHERE kind = 'transaction' AND (snoozed_until IS NULL OR snoozed_until > ?)
+     )
+     ORDER BY t.date DESC, t.created_at DESC, t.id DESC
+     LIMIT ?`,
+    [now, limit],
+  );
+  const items: ReviewItem[] = [];
+  for (const row of rows) {
+    const reasons: ReviewReason[] = [];
+    if (row.fingerprint && row.twin_id) reasons.push('duplicate');
+    if (row.is_transfer === 1 && !row.transfer_account_id) reasons.push('transfer_incomplete');
+    if (reasons.length === 0) continue;
+    items.push({
+      id: row.id,
+      date: row.date,
+      merchant: row.merchant,
+      description: row.description,
+      amount: Number(row.amount),
+      type: row.type,
+      accountName: row.account_name,
+      categoryName: row.category_name,
+      reasons,
+      duplicateOf: reasons.includes('duplicate') ? row.twin_id : null,
+    });
+  }
+  const weight = (item: ReviewItem) =>
+    (item.reasons.includes('duplicate') ? 8 : 0) + (item.reasons.includes('transfer_incomplete') ? 3 : 0);
   return items.sort((a, b) => weight(b) - weight(a) || b.date.localeCompare(a.date));
 }
 

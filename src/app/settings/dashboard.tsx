@@ -104,7 +104,7 @@ export default function DashboardSettings() {
     for (let index = 0; index < ordered.length; index++) {
       await db.update(dashboardWidgets).set({ position: index }).where(eq(dashboardWidgets.id, ordered[index]!.id));
     }
-    notifyDbChanged();
+    notifyDbChanged(['dashboard']);
   }, []);
 
   const reorder = useCallback(
@@ -126,7 +126,7 @@ export default function DashboardSettings() {
       const max = widgets.reduce((value, entry) => Math.max(value, entry.position), -1);
       await db.update(dashboardWidgets).set({ position: max + 1 }).where(eq(dashboardWidgets.id, widget.id));
     }
-    notifyDbChanged();
+    notifyDbChanged(['dashboard']);
     toast.show(isVisible ? `${getWidgetDefinition(widget.type)?.title ?? 'Widget'} shown` : 'Widget hidden');
   };
 
@@ -144,7 +144,7 @@ export default function DashboardSettings() {
       configuration: '{}',
       isVisible: true,
     });
-    notifyDbChanged();
+    notifyDbChanged(['dashboard']);
     setAddingOpen(false);
     toast.show(`${definition.title} added`);
   };
@@ -175,7 +175,7 @@ export default function DashboardSettings() {
         isVisible: true,
       });
     }
-    notifyDbChanged();
+    notifyDbChanged(['dashboard']);
     toast.success(`${preset.label} preset applied`);
   };
 
@@ -603,7 +603,7 @@ function WidgetConfigSheet({
   const update = async (patch: Partial<DashboardWidget>) => {
     const db = getDb();
     await db.update(dashboardWidgets).set(patch).where(eq(dashboardWidgets.id, widget.id));
-    notifyDbChanged();
+    notifyDbChanged(['dashboard']);
     onChanged();
   };
 
@@ -626,7 +626,7 @@ function WidgetConfigSheet({
             onPress={async () => {
               const db = getDb();
               await db.delete(dashboardWidgets).where(eq(dashboardWidgets.id, widget.id));
-              notifyDbChanged();
+              notifyDbChanged(['dashboard']);
               onClose();
               onChanged();
               toast.show('Widget removed');

@@ -98,7 +98,7 @@ export async function createSharedGroup(input: SharedGroupInput): Promise<Shared
     updatedAt: now,
   };
   await db.insert(sharedGroups).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
   return row;
 }
 
@@ -119,7 +119,7 @@ export async function updateSharedGroup(
       updatedAt: Date.now(),
     })
     .where(eq(sharedGroups.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
 }
 
 export async function deleteSharedGroup(id: string): Promise<void> {
@@ -133,7 +133,7 @@ export async function deleteSharedGroup(id: string): Promise<void> {
   }
   await db.delete(sharedGroupMembers).where(eq(sharedGroupMembers.groupId, id));
   await db.delete(sharedGroups).where(eq(sharedGroups.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
 }
 
 export interface GroupMember {
@@ -158,7 +158,7 @@ export async function addGroupMember(groupId: string, personId: string): Promise
     .insert(sharedGroupMembers)
     .values({ id: createId('sgm'), groupId, personId, createdAt: Date.now() })
     .onConflictDoNothing();
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
 }
 
 export async function removeGroupMember(groupId: string, personId: string): Promise<void> {
@@ -166,7 +166,7 @@ export async function removeGroupMember(groupId: string, personId: string): Prom
   await db
     .delete(sharedGroupMembers)
     .where(and(eq(sharedGroupMembers.groupId, groupId), eq(sharedGroupMembers.personId, personId)));
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
 }
 
 /* -------------------------------- Expenses --------------------------------- */
@@ -616,7 +616,7 @@ export async function createSharedExpense(input: SharedExpenseInput): Promise<Sh
       .set({ transactionId: mirrors.transactionId, lendingTransactionId: mirrors.lendingTransactionId })
       .where(eq(sharedExpenses.id, expenseId));
     await ensureGroupMembers(input.groupId, memberPersonIds(prepared));
-    notifyDbChanged();
+    notifyDbChanged(['shared', 'transactions']);
     return { ...row, ...mirrors };
   } catch (error) {
     // Best effort rollback: the shared record must never outlive a failed ledger write.
@@ -672,7 +672,7 @@ export async function updateSharedExpense(id: string, input: SharedExpenseInput)
     prepared.payerRows.map((payer) => ({ ...payer, id: createId('shp'), expenseId: id })),
   );
   await ensureGroupMembers(input.groupId, memberPersonIds(prepared));
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
 }
 
 export async function deleteSharedExpense(id: string): Promise<void> {
@@ -685,7 +685,7 @@ export async function deleteSharedExpense(id: string): Promise<void> {
   await db.delete(sharedExpenseParticipants).where(eq(sharedExpenseParticipants.expenseId, id));
   await db.delete(sharedExpensePayers).where(eq(sharedExpensePayers.expenseId, id));
   await db.delete(sharedExpenses).where(eq(sharedExpenses.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
 }
 
 /* -------------------------------- Balances --------------------------------- */
@@ -921,7 +921,7 @@ export async function recordSettlement(input: SettlementInput): Promise<SharedSe
     direction: null,
   };
   await db.insert(sharedSettlements).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
   return row;
 }
 
@@ -932,7 +932,7 @@ export async function deleteSettlement(id: string): Promise<void> {
   if (!row) return;
   if (row.transactionId) await deleteTransaction(row.transactionId);
   await db.delete(sharedSettlements).where(eq(sharedSettlements.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['shared', 'transactions']);
 }
 
 /* ------------------------------- Reporting ---------------------------------- */

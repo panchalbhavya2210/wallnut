@@ -48,7 +48,7 @@ export async function dismissInboxItem(
       target: [inboxDismissals.kind, inboxDismissals.refKey],
       set: { snoozedUntil, createdAt: now },
     });
-  notifyDbChanged();
+  notifyDbChanged(['notifications']);
 }
 
 /** "Remind later" — the item comes back after the snooze window. */
@@ -60,5 +60,5 @@ export async function snoozeInboxItem(kind: string, refKey: string, days = 7): P
 export async function restoreInboxDismissals(): Promise<void> {
   const db = getDb();
   await db.delete(inboxDismissals);
-  notifyDbChanged();
+  notifyDbChanged(['notifications']);
 }

@@ -68,7 +68,7 @@ export async function createInstallment(input: InstallmentInput): Promise<Instal
   if (input.postFirst !== false) {
     await postInstallment(row, 0);
   }
-  notifyDbChanged();
+  notifyDbChanged(['recurring']);
   return row;
 }
 
@@ -125,7 +125,7 @@ export async function postDueInstallments(today = new Date()): Promise<{ posted:
         .where(eq(installments.id, plan.id));
     }
   }
-  if (posted > 0) notifyDbChanged();
+  if (posted > 0) notifyDbChanged(['recurring']);
   return { posted, postedAmount };
 }
 
@@ -162,13 +162,13 @@ export async function listInstallmentProgress(): Promise<InstallmentProgress[]> 
 export async function cancelInstallment(id: string): Promise<void> {
   const db = getDb();
   await db.update(installments).set({ isActive: false, updatedAt: Date.now() }).where(eq(installments.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['recurring']);
 }
 
 export async function deleteInstallment(id: string): Promise<void> {
   const db = getDb();
   await db.delete(installments).where(eq(installments.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['recurring']);
 }
 
 /** Monthly burden of all active plans — used by forecast and health screens. */

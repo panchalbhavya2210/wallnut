@@ -117,7 +117,7 @@ export async function createAccountGroup(input: AccountGroupInput): Promise<Acco
     updatedAt: now,
   };
   await db.insert(accountGroups).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
   return row;
 }
 
@@ -141,7 +141,7 @@ export async function updateAccountGroup(
       updatedAt: Date.now(),
     })
     .where(eq(accountGroups.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
 }
 
 /** Deleting a group keeps its accounts (they become ungrouped). */
@@ -149,13 +149,13 @@ export async function deleteAccountGroup(id: string): Promise<void> {
   const db = getDb();
   await db.update(accounts).set({ groupId: null, updatedAt: Date.now() }).where(eq(accounts.groupId, id));
   await db.delete(accountGroups).where(eq(accountGroups.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
 }
 
 export async function moveAccountToGroup(accountId: string, groupId: string | null): Promise<void> {
   const db = getDb();
   await db.update(accounts).set({ groupId, updatedAt: Date.now() }).where(eq(accounts.id, accountId));
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
 }
 
 /* --------------------------------- Accounts --------------------------------- */
@@ -222,7 +222,7 @@ export async function createAccount(input: AccountInput): Promise<Account> {
     updatedAt: now,
   };
   await db.insert(accounts).values(account);
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
   return account;
 }
 
@@ -263,7 +263,7 @@ export async function updateAccount(
       updatedAt: Date.now(),
     })
     .where(eq(accounts.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
 }
 
 export async function deleteAccount(id: string): Promise<void> {
@@ -306,7 +306,7 @@ export async function deleteAccount(id: string): Promise<void> {
     .set({ accountId: null, transferAccountId: null, updatedAt: Date.now() })
     .where(or(eq(transactionTemplates.accountId, id), eq(transactionTemplates.transferAccountId, id)));
   await db.delete(accounts).where(eq(accounts.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
 }
 
 /* ----------------------------- Balance handling ----------------------------- */
@@ -342,7 +342,7 @@ export async function recalculateAllBalances(): Promise<void> {
   for (const account of all) {
     await recalculateAccountBalance(account.id);
   }
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
 }
 
 /* ------------------------------- Aggregation -------------------------------- */
@@ -582,7 +582,7 @@ export async function updateInvestmentValue(accountId: string, newValue: number,
   } else {
     await db.update(accounts).set({ lastValuationDate: toISODate(new Date(now)), updatedAt: now }).where(eq(accounts.id, accountId));
   }
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
 }
 
 export async function listInvestmentAccounts(): Promise<Account[]> {
@@ -655,7 +655,7 @@ export async function adjustBalance(input: AdjustmentInput): Promise<{ delta: nu
       .set({ currentBalance: Math.round(input.actualBalance), updatedAt: now })
       .where(eq(accounts.id, input.accountId));
   });
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
   return { delta, transactionId: id };
 }
 
@@ -794,5 +794,5 @@ export async function mergeUnusedAccount(accountId: string, intoAccountId: strin
     await tx.update(accounts).set({ isArchived: true, updatedAt: now }).where(eq(accounts.id, accountId));
   });
   await recalculateAllBalances();
-  notifyDbChanged();
+  notifyDbChanged(['accounts']);
 }

@@ -75,7 +75,7 @@ export async function createRecurring(input: RecurringInput): Promise<RecurringT
     updatedAt: now,
   };
   await db.insert(recurringTransactions).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['recurring']);
   return row;
 }
 
@@ -114,13 +114,13 @@ export async function updateRecurring(id: string, patch: Partial<RecurringInput>
       updatedAt: Date.now(),
     })
     .where(eq(recurringTransactions.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['recurring']);
 }
 
 export async function deleteRecurring(id: string): Promise<void> {
   const db = getDb();
   await db.delete(recurringTransactions).where(eq(recurringTransactions.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['recurring']);
 }
 
 /**
@@ -263,7 +263,7 @@ export async function postDueRecurring(today = new Date()): Promise<PostResult> 
     }
   }
 
-  if (posted > 0) notifyDbChanged();
+  if (posted > 0) notifyDbChanged(['recurring']);
   return { posted, skipped, postedAmount };
 }
 
@@ -311,7 +311,7 @@ export async function skipNext(id: string): Promise<void> {
       .set({ nextDate: toISODate(advanced), updatedAt: Date.now() })
       .where(eq(recurringTransactions.id, id));
   }
-  notifyDbChanged();
+  notifyDbChanged(['recurring']);
 }
 
 export async function countRecurring(): Promise<number> {

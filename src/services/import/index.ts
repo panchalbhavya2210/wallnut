@@ -239,7 +239,7 @@ export async function commitImport(
   );
 
   await insertImportedTransactions(rows);
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 
   return {
     inserted: rows.length,
@@ -269,7 +269,7 @@ export async function getImportSources(): Promise<ImportSourceInfo> {
 export async function deleteUnreviewedImports(): Promise<number> {
   const sqlite = getSqlite();
   const result = await sqlite.runAsync('DELETE FROM transactions WHERE is_reviewed = 0');
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
   return result.changes ?? 0;
 }
 

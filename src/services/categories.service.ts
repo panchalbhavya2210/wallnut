@@ -151,7 +151,7 @@ export async function seedDefaultCategories(): Promise<void> {
       });
     }
   }
-  notifyDbChanged();
+  notifyDbChanged(['categories']);
 }
 
 export async function listCategories(options: { includeArchived?: boolean } = {}): Promise<Category[]> {
@@ -211,7 +211,7 @@ export async function createCategory(input: CategoryInput): Promise<Category> {
     updatedAt: now,
   };
   await db.insert(categories).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['categories']);
   return row;
 }
 
@@ -248,7 +248,7 @@ export async function updateCategory(
       updatedAt: Date.now(),
     })
     .where(eq(categories.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['categories']);
 }
 
 /**
@@ -313,7 +313,7 @@ export async function deleteCategory(id: string): Promise<{ reassigned: number }
     }
   });
 
-  notifyDbChanged();
+  notifyDbChanged(['categories']);
   return { reassigned };
 }
 

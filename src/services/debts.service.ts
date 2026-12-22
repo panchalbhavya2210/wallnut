@@ -73,7 +73,7 @@ export async function createPerson(input: PersonInput): Promise<Person> {
   if (existing[0]) return existing[0];
   const row: Person = { id: createId('per'), name, note: input.note ?? null, createdAt: Date.now() };
   await db.insert(people).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['debts']);
   return row;
 }
 
@@ -81,7 +81,7 @@ export async function renamePerson(id: string, name: string): Promise<void> {
   const db = getDb();
   if (!name.trim()) throw new Error('Enter a name.');
   await db.update(people).set({ name: name.trim() }).where(eq(people.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['debts']);
 }
 
 /** Removes a person only when no debts or shared records reference them. */
@@ -97,7 +97,7 @@ export async function deletePerson(id: string): Promise<void> {
   }
   await db.delete(sharedGroupMembers).where(eq(sharedGroupMembers.personId, id));
   await db.delete(people).where(eq(people.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['debts']);
 }
 
 /* ---------------------------------- Debts ---------------------------------- */
@@ -181,7 +181,7 @@ export async function createDebt(input: DebtInput): Promise<Debt> {
     updatedAt: now,
   };
   await db.insert(debts).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['debts']);
   return row;
 }
 
@@ -201,14 +201,14 @@ export async function updateDebt(id: string, patch: Partial<DebtInput> & { statu
       updatedAt: Date.now(),
     })
     .where(eq(debts.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['debts']);
 }
 
 export async function deleteDebt(id: string): Promise<void> {
   const db = getDb();
   await db.delete(debtPayments).where(eq(debtPayments.debtId, id));
   await db.delete(debts).where(eq(debts.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['debts']);
 }
 
 /* -------------------------------- Repayments -------------------------------- */
@@ -275,7 +275,7 @@ export async function recordPayment(input: PaymentInput): Promise<DebtPayment> {
     .set({ remaining, status: remaining === 0 ? 'settled' : 'open', updatedAt: now })
     .where(eq(debts.id, input.debtId));
 
-  notifyDbChanged();
+  notifyDbChanged(['debts']);
   return payment;
 }
 
@@ -410,7 +410,7 @@ export async function settleDebt(id: string): Promise<void> {
   } else {
     const db = getDb();
     await db.update(debts).set({ status: 'settled', updatedAt: Date.now() }).where(eq(debts.id, id));
-    notifyDbChanged();
+    notifyDbChanged(['debts']);
   }
 }
 
