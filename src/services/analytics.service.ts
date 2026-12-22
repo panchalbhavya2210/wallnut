@@ -19,6 +19,7 @@ import {
 } from '@/utils/date';
 import { percentageChange } from '@/utils/money';
 import { summarizeMovements as summarizeLedger } from '@/utils/ledger';
+import { mergeMerchantAggregates } from '@/utils/merchant';
 
 /**
  * The analytics engine. Everything aggregates in SQLite over the
@@ -352,14 +353,16 @@ export async function getCategoryBreakdown(
   const grouping = options.grouping ?? 'root';
   const prevRange = previousRange(params.range);
 
-  const current = await categoryTotalsForRange(kind, params, grouping);
-  const currentRefunds =
-    kind === 'expense' ? await categoryTotalsForRange('refund', params, grouping) : new Map<string, CategoryAgg>();
-  const previous = await categoryTotalsForRange(kind, { ...params, range: prevRange }, grouping);
-  const previousRefunds =
+  // The four base aggregates are independent — run them together (they used
+  // to await sequentially) so category breakdown wall time drops sharply.
+  const [current, currentRefunds, previous, previousRefunds] = await Promise.all([
+    categoryTotalsForRange(kind, params, grouping),
+    kind === 'expense' ? categoryTotalsForRange('refund', params, grouping) : Promise.resolve(new Map<string, CategoryAgg>()),
+    categoryTotalsForRange(kind, { ...params, range: prevRange }, grouping),
     kind === 'expense'
-      ? await categoryTotalsForRange('refund', { ...params, range: prevRange }, grouping)
-      : new Map<string, CategoryAgg>();
+      ? categoryTotalsForRange('refund', { ...params, range: prevRange }, grouping)
+      : Promise.resolve(new Map<string, CategoryAgg>()),
+  ]);
 
   const rows: CategoryBreakdownRow[] = [];
   for (const [key, entry] of current) {
@@ -690,28 +693,39 @@ async function merchantAggregates(params: RangeParams): Promise<Map<string, Merc
     { sql: `el.type IN ('expense', 'refund')` },
     { sql: `t.merchant IS NOT NULL AND trim(t.merchant) <> ''` },
   ]);
-  const rows = await sqlite.getAllAsync<{ name: string; total: number; count: number; largest: number; lastUsed: string }>(
-    `SELECT ${MERCHANT_EXPR} AS name,
-            sum(CASE WHEN el.type = 'expense' THEN abs(el.amount) ELSE -abs(el.amount) END) AS total,
-            count(DISTINCT CASE WHEN el.type = 'expense' THEN el.transaction_id END) AS count,
-            max(CASE WHEN el.type = 'expense' THEN abs(el.amount) END) AS largest,
-            max(el.date) AS lastUsed
-     FROM effective_ledger el
-     JOIN transactions t ON t.id = el.transaction_id
-     ${clause}
-     GROUP BY name`,
-    values,
-  );
-  const map = new Map<string, MerchantAgg>();
-  for (const row of rows) {
-    map.set(row.name, {
+  // Aggregate by the raw merchant string in SQL, then resolve aliases once in
+  // JS. This is exactly equivalent to the per-row correlated MERCHANT_EXPR
+  // subquery (same longest-pattern semantics, same distinct-transaction count
+  // because a transaction has only one merchant string) but avoids running the
+  // alias subquery for every ledger row.
+  const [rows, aliasRows] = await Promise.all([
+    sqlite.getAllAsync<{ raw: string; total: number; count: number; largest: number; lastUsed: string }>(
+      `SELECT t.merchant AS raw,
+              sum(CASE WHEN el.type = 'expense' THEN abs(el.amount) ELSE -abs(el.amount) END) AS total,
+              count(DISTINCT CASE WHEN el.type = 'expense' THEN el.transaction_id END) AS count,
+              max(CASE WHEN el.type = 'expense' THEN abs(el.amount) END) AS largest,
+              max(el.date) AS lastUsed
+       FROM effective_ledger el
+       JOIN transactions t ON t.id = el.transaction_id
+       ${clause}
+       GROUP BY t.merchant`,
+      values,
+    ),
+    sqlite.getAllAsync<{ pattern: string; display_name: string }>(
+      'SELECT pattern, display_name FROM merchant_aliases ORDER BY length(pattern) DESC',
+    ),
+  ]);
+  const aliases = aliasRows.map((row) => ({ pattern: row.pattern, displayName: row.display_name }));
+  return mergeMerchantAggregates(
+    rows.map((row) => ({
+      raw: row.raw,
       total: Number(row.total),
       count: Number(row.count),
       largest: Number(row.largest ?? 0),
       lastUsed: row.lastUsed,
-    });
-  }
-  return map;
+    })),
+    aliases,
+  );
 }
 
 /**

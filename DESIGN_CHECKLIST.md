@@ -166,7 +166,7 @@ Work in phase order; complete each phase before the next. Update this checklist 
 ### Phase 9 — verification
 - [~] 320×640 large text; 360×800 gesture nav; 392×844 ref; 412×915 dark/AMOLED; landscape keyboard; 600/840 panes — web preview verified at 320 (default + extra-large text), 392, 600, 840 widths, light + dark + AMOLED; 412×915 and landscape keyboard not separately captured; device gesture-nav/insets **Unverified**
 - [~] ₹0, −₹0.01, ₹12,34,56,789.99, long merchant; empty/filtered/loading/failed-write/privacy/lock — privacy/lock/empty states + ₹1,23,45,678.99 with long merchant verified in browser; extreme fixtures (₹0, −₹0.01, ₹12,34,56,789.99) covered by money unit tests + `LedgerRow` 96 dp stacking logic, not screenshot fixtures
-- [ ] 10,000 entries + repeated drawer opens; performance budgets; accessibility/TalkBack pass — **Unverified** (web preview only; requires 10k-row seed +TalkBack on device)
+- [~] 10,000 entries + repeated drawer opens; performance budgets; accessibility/TalkBack pass — web-preview synthetic benchmark + regressions in PERFORMANCE.md (up to 100k synthetic rows; keyset pagination and urgent-only inbox measured); physical-device 10k trace and TalkBack still **Unverified**
 - [~] §13 walkthroughs + handoff report — automated: 50 static routes, dynamic detail drill-downs, filter → nested pickers → apply, composer, calendar, notifications, app-lock flow, privacy mode, dark/AMOLED, 320/600/840 widths, long amount/merchant; not re-run: statement import walkthrough, 10k performance trace, TalkBack script
 
 ## Phase 1 verification record

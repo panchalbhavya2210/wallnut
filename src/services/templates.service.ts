@@ -54,7 +54,7 @@ export async function createTemplate(input: TemplateInput): Promise<TransactionT
     updatedAt: now,
   };
   await db.insert(transactionTemplates).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['templates']);
   return row;
 }
 
@@ -79,13 +79,13 @@ export async function updateTemplate(id: string, patch: Partial<TemplateInput> &
       updatedAt: Date.now(),
     })
     .where(eq(transactionTemplates.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['templates']);
 }
 
 export async function deleteTemplate(id: string): Promise<void> {
   const db = getDb();
   await db.delete(transactionTemplates).where(eq(transactionTemplates.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['templates']);
 }
 
 export async function markTemplateUsed(id: string): Promise<void> {
@@ -97,7 +97,7 @@ export async function markTemplateUsed(id: string): Promise<void> {
     .update(transactionTemplates)
     .set({ usageCount: current.usageCount + 1, updatedAt: Date.now() })
     .where(eq(transactionTemplates.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['templates']);
 }
 
 export async function reorderTemplates(orderedIds: string[]): Promise<void> {
@@ -106,5 +106,5 @@ export async function reorderTemplates(orderedIds: string[]): Promise<void> {
   for (const id of orderedIds) {
     await db.update(transactionTemplates).set({ sortOrder: order++ }).where(eq(transactionTemplates.id, id));
   }
-  notifyDbChanged();
+  notifyDbChanged(['templates']);
 }

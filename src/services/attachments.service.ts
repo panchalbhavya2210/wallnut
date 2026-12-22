@@ -67,7 +67,7 @@ export async function addAttachment(transactionId: string, picked: PickedFile): 
     createdAt: Date.now(),
   };
   await db.insert(transactionAttachments).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
   return row;
 }
 
@@ -105,7 +105,7 @@ export async function deleteAttachment(id: string, removeFile = true): Promise<v
     }
   }
   await db.delete(transactionAttachments).where(eq(transactionAttachments.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 /** Deletes attachments when a transaction is removed (user-confirmed). */

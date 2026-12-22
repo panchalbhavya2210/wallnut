@@ -14,9 +14,30 @@ import { Gauge } from './Gauge';
 import { PeriodPill } from './PeriodPicker';
 import { useChartColors } from '@/hooks/useChartColors';
 import { useChartSettings } from '@/hooks/useChartSettings';
-import { useQuery } from '@/hooks/useQuery';
+import { useQuery as useBaseQuery, type QueryOptions } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
+import { useTodayKey } from '@/hooks/useToday';
 import { useSettingsStore } from '@/stores/settings.store';
+import type { DbDomain } from '@/stores/db.store';
+
+/** Domain scopes shared by financial dashboard widget queries. */
+const WIDGET_SCOPES: DbDomain[] = [
+  'transactions',
+  'accounts',
+  'categories',
+  'budgets',
+  'debts',
+  'recurring',
+  'investments',
+  'goals',
+  'shared',
+  'merchants',
+];
+
+/** Widget queries subscribe only to financial domains (not settings/rules/tags). */
+function useQuery<T>(fn: () => Promise<T>, deps: unknown[] = [], options: QueryOptions = {}) {
+  return useBaseQuery(fn, deps, { scopes: WIDGET_SCOPES, ...options });
+}
 import { getPeriodRange, daysInRange, formatDayMonth, previousRange, type PeriodPreset } from '@/utils/date';
 import { percentageChange, formatPercent } from '@/utils/money';
 import { shortCategoryLabel } from '@/utils/format';
@@ -180,7 +201,10 @@ function useWidgetPeriod(config: WidgetConfig): PeriodPreset {
 function useRange(config: WidgetConfig) {
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
   const period = useWidgetPeriod(config);
-  return React.useMemo(() => getPeriodRange(period, { monthStartDay }), [period, monthStartDay]);
+  const todayKey = useTodayKey();
+  // todayKey keeps the range fresh across midnight without changing the
+  // period/monthStartDay semantics.
+  return React.useMemo(() => getPeriodRange(period, { monthStartDay }), [period, monthStartDay, todayKey]);
 }
 
 /* ------------------------------- Money widgets ------------------------------ */
@@ -194,7 +218,8 @@ const NetWorthWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate, foc
   const updateSettings = useSettingsStore((state) => state.update);
   const scopeAccountId = config.accountIds?.[0] ?? null;
   const period: PeriodPreset = config.period ?? defaultPeriod;
-  const range = React.useMemo(() => getPeriodRange(period, { monthStartDay }), [period, monthStartDay]);
+  const todayKey = useTodayKey();
+  const range = React.useMemo(() => getPeriodRange(period, { monthStartDay }), [period, monthStartDay, todayKey]);
   const granularity: 'day' | 'week' | 'month' = React.useMemo(() => {
     const days = daysInRange(range);
     return days <= 45 ? 'day' : days <= 200 ? 'week' : 'month';
@@ -210,7 +235,7 @@ const NetWorthWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate, foc
     }
     const [summary, trend] = await Promise.all([getNetWorthSummary(), getNetWorthTrend(range, granularity)]);
     return { summary, scope: null, trend };
-  }, [monthStartDay, scopeAccountId, range.start.getTime(), range.end.getTime(), granularity]);
+  }, [monthStartDay, scopeAccountId, range.start.getTime(), range.end.getTime(), granularity], { cacheKey: 'widget.netWorth', name: 'widget.netWorth' });
 
   const periodControl = (
     <PeriodPill
@@ -295,7 +320,7 @@ const SafeToSpendWidget: React.FC<WidgetProps> = ({ config, onNavigate, focal })
   const money = useMoney();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
   const scopedAccountId = config.accountIds?.[0] ?? null;
-  const { data, loading } = useQuery(() => getSafeToSpend(monthStartDay), [monthStartDay]);
+  const { data, loading } = useQuery(() => getSafeToSpend(monthStartDay), [monthStartDay], { cacheKey: 'widget.safeToSpend', name: 'widget.safeToSpend' });
   const [calcOpen, setCalcOpen] = React.useState(false);
   if (loading || !data) {
     return (
@@ -422,7 +447,7 @@ const SafeToSpendWidget: React.FC<WidgetProps> = ({ config, onNavigate, focal })
 
 const TotalBalanceWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {  const money = useMoney();
   const scopeAccountId = config.accountIds?.[0] ?? null;
-  const { data, loading } = useQuery(() => getNetWorthSummary(config.accountIds), [config.accountIds?.join(',')]);
+  const { data, loading } = useQuery(() => getNetWorthSummary(config.accountIds), [config.accountIds?.join(',')], { cacheKey: 'widget.netWorthSummary', name: 'widget.netWorthSummary' });
   if (loading || !data) return <WidgetCard title="Total balance"><WidgetLoading /></WidgetCard>;
   const liquid = data.accounts
     .filter((account) => account.includeInTotalBalance && isSpendable(account.type))
@@ -668,7 +693,7 @@ function MiniBars({ values, color, height = 26 }: { values: number[]; color: str
 const SpendingTotalWidget: React.FC<WidgetProps> = ({ config, onNavigate }) => {
   const money = useMoney();
   const range = useRange(config);
-  const { data, loading } = useQuery(() => getPeriodSummary({ range, accountIds: config.accountIds }), [range.start.getTime(), range.end.getTime()]);
+  const { data, loading } = useQuery(() => getPeriodSummary({ range, accountIds: config.accountIds }), [range.start.getTime(), range.end.getTime(), config.accountIds?.join(',')], { cacheKey: 'widget.periodSummary', name: 'widget.periodSummary' });
   if (loading || !data) return <WidgetCard title="Spending"><WidgetLoading /></WidgetCard>;
   const change = percentageChange(data.totals.netExpense, data.previous.netExpense);
   return (
@@ -700,6 +725,7 @@ const SavingsRateWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate }
   const { data, loading } = useQuery(
     () => getPeriodSummary({ range, accountIds: config.accountIds }),
     [range.start.getTime(), range.end.getTime(), config.accountIds?.join(',')],
+    { cacheKey: 'widget.periodSummary', name: 'widget.periodSummary' },
   );
   if (loading || !data) return <WidgetCard title="Savings rate"><WidgetLoading /></WidgetCard>;
   const rate = data.totals.savingsRate;
@@ -739,6 +765,7 @@ const SpendingPaceWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate 
   const { data, loading } = useQuery(
     () => getSpendingVelocity({ range, accountIds: config.accountIds }),
     [range.start.getTime(), range.end.getTime(), config.accountIds?.join(',')],
+    { cacheKey: 'widget.spendingPace', name: 'widget.spendingPace' },
   );
   if (loading || !data) return <WidgetCard title="Spending pace"><WidgetLoading /></WidgetCard>;
   const expectedPerDay = data.daysInPeriod > 0 ? data.previousTotal / data.daysInPeriod : 0;
@@ -777,7 +804,8 @@ const SpendingTrendWidget: React.FC<WidgetProps> = ({ widget, config, onNavigate
   const range = useRange(config);
   const { data, loading } = useQuery(
     () => getTrend({ range, accountIds: config.accountIds }, undefined, ['expense']),
-    [range.start.getTime(), range.end.getTime()],
+    [range.start.getTime(), range.end.getTime(), config.accountIds?.join(',')],
+    { cacheKey: 'widget.spendingTrend', name: 'widget.spendingTrend' },
   );
   if (loading || !data) return <WidgetCard title="Spending trend"><WidgetLoading /></WidgetCard>;
   const points = data.points.filter((point) => point.net > 0);
@@ -827,6 +855,7 @@ const CategoryBreakdownWidget: React.FC<WidgetProps> = ({ widget, config, onNavi
   const { data, loading } = useQuery(
     () => getCategoryBreakdown({ range, accountIds: config.accountIds }),
     [range.start.getTime(), range.end.getTime(), config.accountIds?.join(',')],
+    { cacheKey: 'widget.categoryBreakdown', name: 'widget.categoryBreakdown' },
   );
   if (loading || !data) {
     return (
@@ -1125,7 +1154,7 @@ const AccountBalancesWidget: React.FC<WidgetProps> = ({ widget, config, onNaviga
   const money = useMoney();
   const scopeAccountId = config.accountIds?.[0] ?? null;
   const limit = widget.height === 'compact' ? 1 : widget.height === 'medium' ? 2 : 5;
-  const { data, loading } = useQuery(() => getNetWorthSummary(config.accountIds), [config.accountIds?.join(',')]);
+  const { data, loading } = useQuery(() => getNetWorthSummary(config.accountIds), [config.accountIds?.join(',')], { cacheKey: 'widget.netWorthSummary', name: 'widget.netWorthSummary' });
   if (loading || !data) return <WidgetCard title="Accounts"><WidgetLoading /></WidgetCard>;
   const visible = data.accounts.filter((account) => account.visibleOnDashboard);
   if (visible.length === 0) {

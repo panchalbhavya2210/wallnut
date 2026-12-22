@@ -138,6 +138,56 @@ export function sumRecords<T extends RecordRowLike>(rows: T[], transfersInTotal 
   return rows.reduce((total, row) => (row.isTransfer && !transfersInTotal ? total : total + row.amount), 0);
 }
 
+export type RecordsFlatItem<T extends RecordRowLike & { id: string }> = {
+  kind: 'header';
+  key: string;
+  label: string;
+  subtitle: string;
+  total: number;
+  showTotal: boolean;
+} | {
+  kind: 'row';
+  key: string;
+  row: T;
+  showDate: boolean;
+  groupEnd: boolean;
+};
+
+/**
+ * Flattens statement groups into a heterogeneous virtualized list: one item
+ * per section header and one per transaction row (Perf Overhaul Phase 3).
+ * Stable keys (`h:<bucket>`, row id) let FlatList virtualize rows individually
+ * without remounting unchanged rows when other pages load.
+ */
+export function flattenRecordGroups<T extends RecordRowLike & { id: string }>(
+  groups: RecordGroup<T>[],
+  options: { grouping: ResolvedGrouping; includeHeaders: boolean },
+): RecordsFlatItem<T>[] {
+  const flat: RecordsFlatItem<T>[] = [];
+  for (const group of groups) {
+    if (options.includeHeaders && group.label) {
+      flat.push({
+        kind: 'header',
+        key: `h:${group.key}`,
+        label: group.label,
+        subtitle: group.subtitle,
+        total: group.total,
+        showTotal: options.grouping !== 'day',
+      });
+    }
+    group.rows.forEach((row, index) => {
+      flat.push({
+        kind: 'row',
+        key: row.id,
+        row,
+        showDate: options.grouping !== 'day',
+        groupEnd: index === group.rows.length - 1,
+      });
+    });
+  }
+  return flat;
+}
+
 /** Statement-style per-row date: "Today" · "Yesterday" · "14 Oct" · "14 Oct 2025". */
 export function rowDateLabel(date: string, now = new Date()): string {
   const parsed = fromISODate(date);

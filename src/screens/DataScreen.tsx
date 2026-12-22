@@ -5,7 +5,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { router } from 'expo-router';
 
 import { useDesignLayout } from '@/hooks/useDesignLayout';
-import { useQuery } from '@/hooks/useQuery';
+import { resetDatabaseCaches, useQuery } from '@/hooks/useQuery';
 import { PRIVACY_MASK, useMoney } from '@/hooks/useMoney';
 import { useTheme } from '@/theme/theme';
 import {
@@ -56,18 +56,7 @@ import {
   type PdfStatementTemplate,
 } from '@/utils/pdf-statement';
 import { listStagedImportBatches, stageImportPreview } from '@/services/import/staging.service';
-import {
-  countTransactionExportRows,
-  createBackup,
-  describeBackup,
-  exportMonthlySummaryCsv,
-  exportTransactionsCsv,
-  exportTransactionsJson,
-  restoreBackup,
-  validateBackup,
-  type BackupFile,
-  type ExportOptions,
-} from '@/services/import/export.service';
+import type { BackupFile, ExportOptions } from '@/services/import/export.service';
 import type { ImportMapping, ImportPreview } from '@/services/import/pipeline';
 import { clearAllData, isDatabaseEmpty, seedDemoData } from '@/services/seed.service';
 import { saveAndShareFile } from '@/utils/files';
@@ -102,7 +91,7 @@ type BusyKind =
 
 interface RestorePreview {
   backup: BackupFile;
-  summary: ReturnType<typeof describeBackup>;
+  summary: Awaited<ReturnType<typeof import('@/services/import/export.service')['describeBackup']>>;
   dateLabel: string;
 }
 
@@ -172,7 +161,10 @@ export default function DataScreen() {
     return { from: toISODate(range.start), to: toISODate(range.end), includeTransfers: true };
   }, [exportRange, customFrom, customTo, monthStartDay]);
 
-  const exportCount = useQuery(() => countTransactionExportRows(exportOptions), [JSON.stringify(exportOptions)]);
+  const exportCount = useQuery(
+    async () => (await import('@/services/import/export.service')).countTransactionExportRows(exportOptions),
+    [JSON.stringify(exportOptions)],
+  );
 
   const accounts = useQuery(() => listAccounts(), []);
   const categories = useQuery(() => listCategories(), []);
@@ -210,10 +202,11 @@ export default function DataScreen() {
     setBusyKind('exportTransactions');
     setTransactionFeedback(null);
     try {
+      const exportService = await import('@/services/import/export.service');
       const content =
         exportFormat === 'csv'
-          ? await exportTransactionsCsv(exportOptions)
-          : await exportTransactionsJson(exportOptions);
+          ? await exportService.exportTransactionsCsv(exportOptions)
+          : await exportService.exportTransactionsJson(exportOptions);
       const filename = `wallnut-transactions-${toISODate(new Date())}.${exportFormat}`;
       const saved = await saveAndShareFile(
         filename,
@@ -251,6 +244,7 @@ export default function DataScreen() {
     setBusyKind('exportSummary');
     setOtherFeedback(null);
     try {
+      const { exportMonthlySummaryCsv } = await import('@/services/import/export.service');
       const csv = await exportMonthlySummaryCsv(monthStartDay, money.currency);
       const saved = await saveAndShareFile(
         `wallnut-monthly-summary-${toISODate(new Date())}.csv`,
@@ -282,6 +276,7 @@ export default function DataScreen() {
     setBusyKind('exportBackup');
     setOtherFeedback(null);
     try {
+      const { createBackup } = await import('@/services/import/export.service');
       const backup = await createBackup();
       const saved = await saveAndShareFile(
         `wallnut-backup-${toISODate(new Date())}.json`,
@@ -618,6 +613,7 @@ export default function DataScreen() {
         toast.error('That file is not valid JSON.');
         return;
       }
+      const { describeBackup, validateBackup } = await import('@/services/import/export.service');
       const validation = validateBackup(json);
       if (!validation.valid) {
         toast.error(validation.error ?? 'Not a Wallnut backup');
@@ -641,7 +637,9 @@ export default function DataScreen() {
     setBusyKind('restore');
     setRestoreError(null);
     try {
+      const { restoreBackup } = await import('@/services/import/export.service');
       const outcome = await restoreBackup(restorePreview.backup, 'replace');
+      resetDatabaseCaches();
       toast.success(`Restored ${formatCount(outcome.inserted)} rows — balances recomputed`);
       setRestorePreview(null);
       setRestoreConfirmed(false);
@@ -673,6 +671,7 @@ export default function DataScreen() {
     setBusyKind('wipe');
     try {
       await clearAllData();
+      resetDatabaseCaches();
       toast.show('All data deleted');
       storage.refresh();
     } catch (error) {
@@ -692,6 +691,7 @@ export default function DataScreen() {
     setBusyKind('sample');
     try {
       await seedDemoData();
+      resetDatabaseCaches();
       toast.success('Sample data loaded');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not load sample data');

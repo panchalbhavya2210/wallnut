@@ -32,9 +32,7 @@ import {
   type TransactionSplitInput,
 } from '@/services/transactions.service';
 import { addAttachment } from '@/services/attachments.service';
-import { aiFeatureStatus, aiStatusMessage } from '@/ai/client';
-import { suggestCategory, type CategorySuggestion } from '@/ai/features';
-import { analyzeQuickEntry } from '@/ai/commands';
+import type { CategorySuggestion } from '@/ai/features';
 import { fromISODate, toISODate } from '@/utils/date';
 import { currencyInfo } from '@/utils/money';
 import { formatCalculatorAmount } from '@/utils/calculator';
@@ -204,6 +202,12 @@ export default function TransactionComposer() {
   }, [merchant, categoryId, type]);
 
   const suggestCategoryWithAi = async () => {
+    // AI modules are loaded on demand so the composer/system startup bundle
+    // does not eagerly parse DeepSeek client + prompt code.
+    const [{ aiFeatureStatus, aiStatusMessage }, { suggestCategory }] = await Promise.all([
+      import('@/ai/client'),
+      import('@/ai/features'),
+    ]);
     const status = aiFeatureStatus('categorization');
     if (status) {
       toast.show(aiStatusMessage(status));
@@ -235,6 +239,10 @@ export default function TransactionComposer() {
   const fillFromSentence = async () => {
     const sentence = aiFillText.trim();
     if (!sentence || aiFilling) return;
+    const [{ aiFeatureStatus, aiStatusMessage }, { analyzeQuickEntry }] = await Promise.all([
+      import('@/ai/client'),
+      import('@/ai/commands'),
+    ]);
     const status = aiFeatureStatus('quickEntry');
     if (status) {
       toast.show(aiStatusMessage(status));

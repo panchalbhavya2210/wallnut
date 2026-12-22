@@ -26,3 +26,57 @@ export function merchantKey(raw: string): string {
     .replace(/[^a-z0-9 ].*$/, '')
     .trim();
 }
+
+export interface RawMerchantAggregateRow {
+  raw: string;
+  total: number;
+  count: number;
+  largest: number;
+  lastUsed: string;
+}
+
+export interface MerchantAggregate {
+  total: number;
+  count: number;
+  largest: number;
+  lastUsed: string;
+}
+
+/**
+ * Pure equivalent of the SQL `MERCHANT_EXPR ... GROUP BY name` aggregation:
+ * groups raw-merchant aggregates under their canonical alias name. Longest
+ * pattern wins, case-insensitive substring match (same rule as
+ * `canonicalMerchant`). Raw groups are disjoint by transaction because a
+ * transaction has a single merchant string, so summing counts is exact.
+ */
+export function mergeMerchantAggregates(
+  rows: RawMerchantAggregateRow[],
+  aliases: { pattern: string; displayName: string }[],
+): Map<string, MerchantAggregate> {
+  const ordered = [...aliases].sort((a, b) => b.pattern.length - a.pattern.length);
+  const canonical = (raw: string): string => {
+    const lower = raw.toLowerCase();
+    for (const alias of ordered) {
+      if (alias.pattern && lower.includes(alias.pattern)) return alias.displayName;
+    }
+    return raw;
+  };
+  const result = new Map<string, MerchantAggregate>();
+  for (const row of rows) {
+    const name = canonical(row.raw);
+    const total = Number(row.total);
+    const count = Number(row.count);
+    const largest = Number(row.largest ?? 0);
+    const lastUsed = row.lastUsed;
+    const existing = result.get(name);
+    if (!existing) {
+      result.set(name, { total, count, largest, lastUsed });
+    } else {
+      existing.total += total;
+      existing.count += count;
+      existing.largest = Math.max(existing.largest, largest);
+      if (lastUsed > existing.lastUsed) existing.lastUsed = lastUsed;
+    }
+  }
+  return result;
+}

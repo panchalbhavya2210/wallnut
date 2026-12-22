@@ -19,7 +19,7 @@ export async function createTag(name: string, color = '#8B8CFF'): Promise<Tag> {
 
   const row: Tag = { id: createId('tag'), name: clean, color, createdAt: Date.now() };
   await db.insert(tags).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['tags']);
   return row;
 }
 
@@ -27,7 +27,7 @@ export async function deleteTag(id: string): Promise<void> {
   const db = getDb();
   await db.delete(transactionTags).where(eq(transactionTags.tagId, id));
   await db.delete(tags).where(eq(tags.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['tags']);
 }
 
 export async function setTransactionTags(transactionId: string, tagIds: string[]): Promise<void> {
@@ -39,7 +39,7 @@ export async function setTransactionTags(transactionId: string, tagIds: string[]
       .values(tagIds.map((tagId) => ({ transactionId, tagId })))
       .onConflictDoNothing();
   }
-  notifyDbChanged();
+  notifyDbChanged(['tags']);
 }
 
 export async function addTagToTransactions(transactionIds: string[], tagId: string): Promise<void> {
@@ -49,7 +49,7 @@ export async function addTagToTransactions(transactionIds: string[], tagId: stri
     .insert(transactionTags)
     .values(transactionIds.map((transactionId) => ({ transactionId, tagId })))
     .onConflictDoNothing();
-  notifyDbChanged();
+  notifyDbChanged(['tags']);
 }
 
 export async function tagUsageCounts(): Promise<Record<string, number>> {

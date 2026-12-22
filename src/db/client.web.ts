@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/sqlite-proxy';
 
 import migrationBundle from './migrations-bundle';
 import * as schema from './schema';
+import { measuredSqlite, perf } from '@/utils/perf';
 
 /**
  * Web database driver.
@@ -29,24 +30,27 @@ let dbInstance: Database | null = null;
 export async function initDatabase(): Promise<Database> {
   if (dbInstance) return dbInstance;
 
+  const stopInit = perf.timer('db.init', 'compute');
   const handle = await SQLite.openDatabaseAsync(DATABASE_NAME);
+  const measured = measuredSqlite(handle) as SQLite.SQLiteDatabase;
   try {
-    await handle.execAsync('PRAGMA journal_mode = WAL;');
+    await measured.execAsync('PRAGMA journal_mode = WAL;');
   } catch {
     // Some web VFS builds do not implement WAL — not fatal.
   }
-  await handle.execAsync('PRAGMA foreign_keys = ON;');
+  await measured.execAsync('PRAGMA foreign_keys = ON;');
 
-  await applyMigrations(handle);
-  await createViews(handle);
+  await applyMigrations(measured);
+  await createViews(measured);
 
   const database = drizzle(
-    async (sql, params, method) => execute(handle, sql, params, method),
+    async (sql, params, method) => execute(measured, sql, params, method),
     { schema },
   );
 
-  sqlite = handle;
+  sqlite = measured;
   dbInstance = database;
+  stopInit();
   return database;
 }
 

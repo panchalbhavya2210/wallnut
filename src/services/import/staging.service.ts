@@ -141,7 +141,7 @@ export async function stageImportPreview(preview: ImportPreview, options: StageI
     await db.insert(importDrafts).values(draftRows);
   }
 
-  notifyDbChanged();
+  notifyDbChanged(['imports']);
   return { batchId, staged: draftRows.length, duplicates: preview.counts.duplicate };
 }
 
@@ -674,7 +674,7 @@ export async function confirmImportDrafts(draftIds: string[]): Promise<number> {
   }
   for (const batchId of batchIds) await refreshBatch(batchId);
 
-  notifyDbChanged();
+  notifyDbChanged(['imports']);
   return transactionRows.length;
 }
 
@@ -691,7 +691,7 @@ export async function skipImportDrafts(draftIds: string[]): Promise<void> {
     .set({ status: 'skipped', updatedAt: Date.now() })
     .where(inArray(importDrafts.id, draftIds));
   for (const batchId of batchIds) await refreshBatch(batchId);
-  notifyDbChanged();
+  notifyDbChanged(['imports']);
 }
 
 /** Abandons a staged batch: every draft copy is deleted immediately. */
@@ -699,7 +699,7 @@ export async function abandonImportBatch(batchId: string): Promise<void> {
   const db = getDb();
   await db.delete(importDrafts).where(eq(importDrafts.batchId, batchId));
   await db.delete(importBatches).where(eq(importBatches.id, batchId));
-  notifyDbChanged();
+  notifyDbChanged(['imports']);
 }
 
 /* ---------------------------- Retention controls --------------------------- */
@@ -741,7 +741,7 @@ export async function deleteAllStagedImportData(): Promise<void> {
   await db.delete(importBatches).where(eq(importBatches.status, 'staged'));
   // Defensive: remove any drafts left pointing at a missing batch.
   await db.delete(importDrafts).where(eq(importDrafts.status, 'pending'));
-  notifyDbChanged();
+  notifyDbChanged(['imports']);
 }
 
 /**
@@ -755,7 +755,7 @@ export async function purgeImportHistory(): Promise<void> {
   await db.delete(importDrafts);
   await db.delete(importBatches);
   await sqlite.runAsync('UPDATE transactions SET import_batch_id = NULL WHERE import_batch_id IS NOT NULL');
-  notifyDbChanged();
+  notifyDbChanged(['imports']);
 }
 
 /* ----------------------------- Merchant memory ----------------------------- */

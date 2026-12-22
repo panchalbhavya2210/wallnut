@@ -79,7 +79,7 @@ export async function createGoal(input: GoalInput): Promise<Goal> {
     updatedAt: now,
   };
   await db.insert(goals).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['goals']);
   return row;
 }
 
@@ -102,14 +102,14 @@ export async function updateGoal(id: string, patch: Partial<GoalInput> & { isArc
       updatedAt: Date.now(),
     })
     .where(eq(goals.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['goals']);
 }
 
 export async function deleteGoal(id: string): Promise<void> {
   const db = getDb();
   await db.delete(goalContributions).where(eq(goalContributions.goalId, id));
   await db.delete(goals).where(eq(goals.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['goals']);
 }
 
 export interface ContributionInput {
@@ -164,7 +164,7 @@ export async function addContribution(input: ContributionInput): Promise<GoalCon
     createdAt: now,
   };
   await db.insert(goalContributions).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['goals']);
   return row;
 }
 
@@ -182,7 +182,7 @@ export async function withdrawFromGoal(goalId: string, amount: number, note?: st
     createdAt: Date.now(),
   };
   await db.insert(goalContributions).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['goals']);
 }
 
 export async function listContributions(goalId: string): Promise<GoalContribution[]> {

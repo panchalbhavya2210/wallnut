@@ -3,8 +3,9 @@ import { Animated, BackHandler, Easing, Platform, Pressable, StyleSheet, View, u
 import { router, usePathname } from 'expo-router';
 
 import { useTheme } from '@/theme/theme';
-import { useUiStore } from '@/stores/ui.store';
+import { useUiStore, consumeDrawerOpenIntent } from '@/stores/ui.store';
 import { DrawerMenu, type DrawerDestination } from './DrawerContent';
+import { perf } from '@/utils/perf';
 
 /** Routes that live inside the drawer shell (not pushed on the root stack). */
 const DRAWER_SHELL_ROUTES = new Set(['/', '/transactions', '/budgets', '/analytics']);
@@ -37,6 +38,8 @@ export function GlobalDrawer() {
   useEffect(() => {
     if (!open) return;
     closing.current = false;
+    const intent = consumeDrawerOpenIntent();
+    if (intent !== null) requestAnimationFrame(() => perf.record('drawer.firstFrame', perf.now() - intent, 'drawer'));
     progress.setValue(theme.motion.reduceMotion ? 1 : 0);
     Animated.timing(progress, {
       toValue: 1,
@@ -52,6 +55,7 @@ export function GlobalDrawer() {
   const close = useCallback(() => {
     if (closing.current) return;
     closing.current = true;
+    const closeStart = perf.now();
     Animated.timing(progress, {
       toValue: 0,
       duration: closeDuration,
@@ -59,6 +63,7 @@ export function GlobalDrawer() {
       useNativeDriver: true,
     }).start(() => {
       closing.current = false;
+      perf.record('drawer.closeDuration', perf.now() - closeStart, 'drawer');
       closeDrawer();
     });
     // `progress` and `closeDrawer` are stable for the overlay's lifetime.

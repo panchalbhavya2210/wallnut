@@ -63,7 +63,7 @@ export async function createShoppingList(name: string): Promise<ShoppingList> {
     updatedAt: now,
   };
   await db.insert(shoppingLists).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
   return row;
 }
 
@@ -72,14 +72,14 @@ export async function renameShoppingList(id: string, name: string): Promise<void
   const clean = name.trim();
   if (!clean) throw new Error('Give the list a name.');
   await db.update(shoppingLists).set({ name: clean, updatedAt: Date.now() }).where(eq(shoppingLists.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export async function deleteShoppingList(id: string): Promise<void> {
   const db = getDb();
   await db.delete(shoppingListItems).where(eq(shoppingListItems.listId, id));
   await db.delete(shoppingLists).where(eq(shoppingLists.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 /** Reopens a completed list (its transaction stays in the ledger). */
@@ -89,7 +89,7 @@ export async function reopenShoppingList(id: string): Promise<void> {
     .update(shoppingLists)
     .set({ status: 'active', completedAt: null, transactionId: null, updatedAt: Date.now() })
     .where(eq(shoppingLists.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 /* ---------------------------------- Items ---------------------------------- */
@@ -117,7 +117,7 @@ export async function addShoppingListItem(listId: string, input: ShoppingListIte
   };
   await db.insert(shoppingListItems).values(row);
   await db.update(shoppingLists).set({ updatedAt: Date.now() }).where(eq(shoppingLists.id, listId));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
   return row;
 }
 
@@ -140,13 +140,13 @@ export async function updateShoppingListItem(
     })
     .where(eq(shoppingListItems.id, id));
   await db.update(shoppingLists).set({ updatedAt: Date.now() }).where(eq(shoppingLists.id, current.listId));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export async function removeShoppingListItem(id: string): Promise<void> {
   const db = getDb();
   await db.delete(shoppingListItems).where(eq(shoppingListItems.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export function shoppingListTotal(items: { price: number; quantity: number }[]): number {
@@ -208,6 +208,6 @@ export async function convertShoppingListToTransaction(
     .update(shoppingLists)
     .set({ status: 'completed', transactionId: transaction.id, completedAt: Date.now(), updatedAt: Date.now() })
     .where(eq(shoppingLists.id, listId));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
   return { transactionId: transaction.id, total };
 }

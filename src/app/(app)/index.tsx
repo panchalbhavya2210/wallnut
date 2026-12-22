@@ -1,5 +1,5 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { InteractionManager, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect, type ErrorBoundaryProps } from 'expo-router';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -19,16 +19,31 @@ import { EmptyState, ErrorBlock, InfoBanner, LoadingBlock } from '@/components/u
 import { getWidgetDefinition, renderWidget } from '@/components/widgets';
 import { PeriodChips } from '@/components/PeriodPicker';
 import { useQuery } from '@/hooks/useQuery';
+import { usePerfRender } from '@/hooks/usePerf';
 import { useUiStore, toast } from '@/stores/ui.store';
 import { useSettingsStore } from '@/stores/settings.store';
-import { notifyDbChanged } from '@/stores/db.store';
+import { notifyDbChanged, type DbDomain } from '@/stores/db.store';
 import { getDb } from '@/db/client';
 import { dashboardWidgets, transactions as transactionsTable, accounts as accountsTable } from '@/db/schema';
 import { asc, eq, sql } from 'drizzle-orm';
 import type { DashboardWidget } from '@/db/schema';
 import { reviewQueueCount } from '@/services/review.service';
-import { getInbox } from '@/services/inbox.service';
-import type { PeriodPreset } from '@/utils/date';
+import { getUrgentInboxItem } from '@/services/inbox.service';
+import { toISODate, type PeriodPreset } from '@/utils/date';
+
+const HOME_SHELL_SCOPES: DbDomain[] = [
+  'dashboard',
+  'transactions',
+  'accounts',
+  'categories',
+  'recurring',
+  'goals',
+  'shared',
+  'debts',
+  'imports',
+  'notifications',
+  'budgets',
+];
 
 /**
  * Home — the financial command centre (DESIGN.md §08).
@@ -41,6 +56,7 @@ import type { PeriodPreset } from '@/utils/date';
  * Reordering works with Move up/down buttons (no dragging required).
  */
 export default function HomeScreen() {
+  usePerfRender('HomeScreen');
   const theme = useTheme();
   const d = theme.design;
   const layout = useDesignLayout();
@@ -50,6 +66,21 @@ export default function HomeScreen() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<DashboardWidget[] | null>(null);
   const [configWidgetId, setConfigWidgetId] = useState<string | null>(null);
+  const [deferredReady, setDeferredReady] = useState(false);
+  const lastFocusDayRef = useRef('');
+
+  // Below-the-fold widgets mount after the first interaction frame so the
+  // focal dashboard cards paint first; hidden widgets never render at all.
+  useEffect(() => {
+    let cancelled = false;
+    const task = InteractionManager.runAfterInteractions(() => {
+      if (!cancelled) setDeferredReady(true);
+    });
+    return () => {
+      cancelled = true;
+      task.cancel();
+    };
+  }, []);
 
   const widgets = useQuery(async () => {
     const db = getDb();
@@ -58,22 +89,25 @@ export default function HomeScreen() {
     const [transactionsCount] = await db.select({ count: sql<number>`count(*)` }).from(transactionsTable);
     // A badge count, not the full queue: avoids per-row duplicate lookups.
     const reviewCount = await reviewQueueCount();
-    const inbox = await getInbox();
-    const urgent = inbox.find((item) => item.priority === 'urgent') ?? null;
+    // Lightweight urgent-only lookup instead of building the complete inbox.
+    const urgent = await getUrgentInboxItem();
     return {
       all,
       isEmpty: Number(transactionsCount?.count ?? 0) === 0 && Number(accountsCount?.count ?? 0) === 0,
       reviewCount,
       urgent,
     };
-  }, []);
+  }, [], { scopes: HOME_SHELL_SCOPES, cacheKey: 'home.shell', name: 'dashboard.shell' });
 
-  // Refresh relative dates and schedules when the screen regains focus.
+  // Refresh relative dates when the calendar day rolls over; same-day focus
+  // refreshes are handled by scoped invalidation/dirty tracking in useQuery.
   const refresh = widgets.refresh;
   useFocusEffect(
     useCallback(() => {
-      const timer = setTimeout(() => refresh(), 250);
-      return () => clearTimeout(timer);
+      const currentDay = toISODate(new Date());
+      if (lastFocusDayRef.current && lastFocusDayRef.current !== currentDay) refresh();
+      lastFocusDayRef.current = currentDay;
+      return () => undefined;
     }, [refresh]),
   );
 
@@ -108,20 +142,23 @@ export default function HomeScreen() {
   const widgetTree = useMemo(
     () => (
       <View style={{ gap: density === 'compact' ? layout.sectionGap - 4 : layout.sectionGap }}>
-        {rows.map((row, index) => (
-          <View key={`row-${index}`} style={{ flexDirection: 'row', gap: d.space.item, alignItems: 'flex-start' }}>
-            {row.map((widget) => (
-              <View key={widget.id} style={{ flex: 1, minWidth: 0 }}>
-                <WidgetBoundary>
-                  {renderWidget(widget, navigate, scopeAccountId, widget.id === focalWidgetId)}
-                </WidgetBoundary>
-              </View>
-            ))}
-          </View>
-        ))}
+        {rows.map((row, index) => {
+          if (!editing && !deferredReady && index >= 2) return null;
+          return (
+            <View key={`row-${index}`} style={{ flexDirection: 'row', gap: d.space.item, alignItems: 'flex-start' }}>
+              {row.map((widget) => (
+                <View key={widget.id} style={{ flex: 1, minWidth: 0 }}>
+                  <WidgetBoundary>
+                    {renderWidget(widget, navigate, scopeAccountId, widget.id === focalWidgetId)}
+                  </WidgetBoundary>
+                </View>
+              ))}
+            </View>
+          );
+        })}
       </View>
     ),
-    [rows, navigate, scopeAccountId, focalWidgetId, density, layout.sectionGap, d.space.item],
+    [rows, navigate, scopeAccountId, focalWidgetId, density, layout.sectionGap, d.space.item, deferredReady, editing],
   );
 
   const startEdit = () => {
@@ -149,7 +186,7 @@ export default function HomeScreen() {
         })
         .where(eq(dashboardWidgets.id, widget.id));
     }
-    notifyDbChanged();
+    notifyDbChanged(['dashboard']);
     setEditing(false);
     setDraft(null);
     setConfigWidgetId(null);

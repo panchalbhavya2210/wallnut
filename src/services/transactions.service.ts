@@ -15,6 +15,7 @@ import { createTag, listTags } from '@/services/tags.service';
 import { evaluateRules, loadEnabledRules } from '@/services/rules.service';
 import { transactionFingerprint } from '@/utils/hash';
 import { createId } from '@/utils/id';
+import { perf } from '@/utils/perf';
 
 /* ---------------------------------- Types ---------------------------------- */
 
@@ -86,8 +87,30 @@ export interface TransactionFilters {
   manualOnly?: boolean;
   isReviewed?: boolean;
   sort?: 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
+  /** Keyset cursor for incremental pagination (date sorts only). */
+  cursor?: TransactionCursor | null;
+  /**
+   * Internal hint for Records keyset pages: walk the date-ordered index and
+   * stop after the page is filled instead of materialising + sorting every
+   * matching row (the multi-index OR plan for account filters did that).
+   */
+  preferDateOrderIndex?: boolean;
   limit?: number;
   offset?: number;
+}
+
+/** Deterministic keyset position for incremental `listTransactionsPage` paging. */
+export interface TransactionCursor {
+  date: string;
+  createdAt: number;
+  id: string;
+}
+
+export interface TransactionPage {
+  rows: TransactionListItem[];
+  /** Cursor to pass as `filters.cursor` for the next page; null at the end. */
+  nextCursor: TransactionCursor | null;
+  hasMore: boolean;
 }
 
 export interface TransactionDetail extends TransactionListItem {
@@ -155,6 +178,15 @@ async function balanceEffect(
 /* --------------------------------- Writes ---------------------------------- */
 
 export async function createTransaction(input: TransactionInput): Promise<Transaction> {
+  const stopTiming = perf.timer('transaction.create', 'write');
+  try {
+    return await createTransactionInner(input);
+  } finally {
+    stopTiming();
+  }
+}
+
+async function createTransactionInner(input: TransactionInput): Promise<Transaction> {
   let effectiveInput = input;
   if (input.applyRules !== false) {
     effectiveInput = await applyRulesToInput(input);
@@ -214,7 +246,7 @@ export async function createTransaction(input: TransactionInput): Promise<Transa
     await applyRuleTags(tx, row.id, effectiveInput);
   });
 
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
   return row;
 }
 
@@ -273,6 +305,15 @@ async function applyRuleTags(
 }
 
 export async function updateTransaction(id: string, input: TransactionInput): Promise<void> {
+  const stopTiming = perf.timer('transaction.update', 'write');
+  try {
+    await updateTransactionInner(id, input);
+  } finally {
+    stopTiming();
+  }
+}
+
+async function updateTransactionInner(id: string, input: TransactionInput): Promise<void> {
   const error = validateTransactionInput(input);
   if (error) throw new Error(error);
   const db = getDb();
@@ -339,10 +380,19 @@ export async function updateTransaction(id: string, input: TransactionInput): Pr
     }
   });
 
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export async function deleteTransaction(id: string): Promise<void> {
+  const stopTiming = perf.timer('transaction.delete', 'write');
+  try {
+    await deleteTransactionInner(id);
+  } finally {
+    stopTiming();
+  }
+}
+
+async function deleteTransactionInner(id: string): Promise<void> {
   const db = getDb();
   const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
   const existing = rows[0];
@@ -353,14 +403,14 @@ export async function deleteTransaction(id: string): Promise<void> {
     await tx.delete(transactionTags).where(eq(transactionTags.transactionId, id));
     await tx.delete(transactions).where(eq(transactions.id, id));
   });
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export async function markReviewed(ids: string[], reviewed = true): Promise<void> {
   if (ids.length === 0) return;
   const db = getDb();
   await db.update(transactions).set({ isReviewed: reviewed, updatedAt: Date.now() }).where(inArray(transactions.id, ids));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export async function bulkUpdateCategory(ids: string[], categoryId: string | null): Promise<void> {
@@ -370,7 +420,7 @@ export async function bulkUpdateCategory(ids: string[], categoryId: string | nul
     .update(transactions)
     .set({ categoryId, updatedAt: Date.now() })
     .where(inArray(transactions.id, ids));
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export async function bulkUpdateAccount(ids: string[], accountId: string): Promise<void> {
@@ -403,7 +453,7 @@ export async function bulkUpdateAccount(ids: string[], accountId: string): Promi
       .set({ accountId, updatedAt: Date.now() })
       .where(inArray(transactions.id, ids));
   });
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export async function bulkDeleteTransactions(ids: string[]): Promise<void> {
@@ -418,7 +468,7 @@ export async function bulkDeleteTransactions(ids: string[]): Promise<void> {
     await tx.delete(transactionTags).where(inArray(transactionTags.transactionId, ids));
     await tx.delete(transactions).where(inArray(transactions.id, ids));
   });
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 export interface ImportedTransactionSplit {
@@ -457,7 +507,7 @@ export async function insertImportedTransactions(
       }
     }
   });
-  notifyDbChanged();
+  notifyDbChanged(['transactions']);
 }
 
 /* --------------------------------- Reads ----------------------------------- */
@@ -549,6 +599,22 @@ function buildWhere(filters: TransactionFilters): { clause: string; params: (str
   if (filters.importedOnly) clauses.push("t.capture_source <> 'manual'");
   if (filters.manualOnly) clauses.push("t.capture_source = 'manual'");
 
+  if (filters.cursor) {
+    const sort = filters.sort ?? 'date_desc';
+    if (sort === 'date_asc') {
+      clauses.push(
+        '(t.date > ? OR (t.date = ? AND (t.created_at > ? OR (t.created_at = ? AND t.id > ?))))',
+      );
+    } else if (sort === 'date_desc') {
+      clauses.push(
+        '(t.date < ? OR (t.date = ? AND (t.created_at < ? OR (t.created_at = ? AND t.id < ?))))',
+      );
+    }
+    if (sort === 'date_asc' || sort === 'date_desc') {
+      params.push(filters.cursor.date, filters.cursor.date, filters.cursor.createdAt, filters.cursor.createdAt, filters.cursor.id);
+    }
+  }
+
   if (filters.search) {
     const term = `%${filters.search.toLowerCase().trim()}%`;
     clauses.push(`(
@@ -620,20 +686,64 @@ export async function listTransactions(filters: TransactionFilters = {}): Promis
   const { clause, params } = buildWhere(filters);
   const sort =
     filters.sort === 'date_asc'
-      ? 't.date ASC, t.created_at ASC'
+      ? 't.date ASC, t.created_at ASC, t.id ASC'
       : filters.sort === 'amount_desc'
-        ? 'abs(t.amount) DESC'
+        ? 'abs(t.amount) DESC, t.id DESC'
         : filters.sort === 'amount_asc'
-          ? 'abs(t.amount) ASC'
-          : 't.date DESC, t.created_at DESC';
+          ? 'abs(t.amount) ASC, t.id ASC'
+          : 't.date DESC, t.created_at DESC, t.id DESC';
   const limit = filters.limit ?? 300;
   const offset = filters.offset ?? 0;
 
+  const fromClause =
+    filters.preferDateOrderIndex && (!filters.sort || filters.sort === 'date_desc' || filters.sort === 'date_asc')
+      ? 'FROM transactions t INDEXED BY transactions_date_order_idx'
+      : 'FROM transactions t';
+  const listSelect = LIST_SELECT.replace('FROM transactions t\n', `${fromClause}\n`);
   const rows = await sqlite.getAllAsync<Record<string, unknown>>(
-    `${LIST_SELECT} ${clause} ORDER BY ${sort} LIMIT ? OFFSET ?`,
+    `${listSelect} ${clause} ORDER BY ${sort} LIMIT ? OFFSET ?`,
     [...params, limit, offset],
   );
   return rows.map(mapListRow);
+}
+
+function cursorFromRow(row: TransactionListItem): TransactionCursor {
+  return { date: row.date, createdAt: row.createdAt, id: row.id };
+}
+
+/**
+ * Incremental keyset pagination for Records (Perf Overhaul Phase 2).
+ * Deterministic ordering is `(date, created_at, id)`, so duplicate timestamps
+ * and inserts/deletes never duplicate or skip a row between adjacent pages.
+ * Period/group totals are computed separately over the full filter scope.
+ * Only date sorts use keysets; other sorts remain available via listTransactions.
+ */
+export async function listTransactionsPage(
+  filters: TransactionFilters = {},
+  options: { limit?: number } = {},
+): Promise<TransactionPage> {
+  const sort = filters.sort ?? 'date_desc';
+  const pageSize = Math.max(1, Math.min(500, Math.floor(options.limit ?? 60)));
+  if (sort !== 'date_desc' && sort !== 'date_asc') {
+    const rows = await listTransactions({ ...filters, limit: pageSize, offset: filters.offset ?? 0 });
+    return { rows, nextCursor: null, hasMore: rows.length >= pageSize };
+  }
+  const stopTiming = perf.timer('tx.listPage', 'query');
+  try {
+    const fetched = await listTransactions({
+      ...filters,
+      sort,
+      limit: pageSize + 1,
+      offset: 0,
+      preferDateOrderIndex: true,
+    });
+    const hasMore = fetched.length > pageSize;
+    const rows = hasMore ? fetched.slice(0, pageSize) : fetched;
+    const nextCursor = hasMore && rows.length > 0 ? cursorFromRow(rows[rows.length - 1]!) : null;
+    return { rows, nextCursor, hasMore };
+  } finally {
+    stopTiming();
+  }
 }
 
 export async function countTransactions(filters: TransactionFilters = {}): Promise<number> {

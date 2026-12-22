@@ -71,7 +71,7 @@ export async function createRule(input: RuleInput): Promise<Rule> {
     updatedAt: now,
   };
   await db.insert(rules).values(row);
-  notifyDbChanged();
+  notifyDbChanged(['rules']);
   return row;
 }
 
@@ -93,13 +93,13 @@ export async function updateRule(id: string, patch: Partial<RuleInput> & { sortO
       updatedAt: Date.now(),
     })
     .where(eq(rules.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['rules']);
 }
 
 export async function deleteRule(id: string): Promise<void> {
   const db = getDb();
   await db.delete(rules).where(eq(rules.id, id));
-  notifyDbChanged();
+  notifyDbChanged(['rules']);
 }
 
 /**
@@ -119,5 +119,5 @@ export async function deleteRules(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const db = getDb();
   await db.delete(rules).where(inArray(rules.id, ids));
-  notifyDbChanged();
+  notifyDbChanged(['rules']);
 }

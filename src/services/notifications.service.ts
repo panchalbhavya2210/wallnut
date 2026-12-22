@@ -60,8 +60,18 @@ function parseReminderTime(value: string): { hour: number; minute: number } {
   };
 }
 
-/** Cancels and re-schedules every reminder notification. Safe to call often. */
+let syncInFlight: Promise<SyncResult> | null = null;
+
+/** Cancels and re-schedules every reminder notification; concurrent calls share one run. */
 export async function syncReminderNotifications(): Promise<SyncResult> {
+  if (syncInFlight) return syncInFlight;
+  syncInFlight = syncReminderNotificationsInner().finally(() => {
+    syncInFlight = null;
+  });
+  return syncInFlight;
+}
+
+async function syncReminderNotificationsInner(): Promise<SyncResult> {
   if (Platform.OS === 'web') return { scheduled: 0, permission: false, daily: false };
   installHandler();
 
