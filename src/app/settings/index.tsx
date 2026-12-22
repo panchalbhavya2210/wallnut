@@ -22,6 +22,7 @@ export default function SettingsScreen() {
   const charts = useSettingsStore((state) => state.charts);
   const ai = useSettingsStore((state) => state.ai);
   const widgets = useSettingsStore((state) => state.widgets);
+  const timeCurrency = useSettingsStore((state) => state.timeCurrency);
 
   const themeLabel = appearance.theme === 'system' ? 'System' : appearance.theme === 'dark' ? 'Dark' : 'Light';
   const cornerLabel = appearance.cornerStyle === 'boxy' ? 'Boxy' : 'Round';
@@ -101,6 +102,18 @@ export default function SettingsScreen() {
           subtitle="Currency, month start, default accounts"
           icon="calculator-outline"
           onPress={() => router.push('/settings/finance')}
+          chevron
+        />
+        <ListRow
+          title="Time-based currency"
+          subtitle="Working time below amounts, income and work hours"
+          icon="time-outline"
+          value={
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              {timeCurrency.enabled ? 'On' : 'Off'}
+            </AppText>
+          }
+          onPress={() => router.push('/settings/time' as never)}
           chevron
         />
         <ListRow

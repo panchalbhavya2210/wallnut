@@ -5,8 +5,10 @@ import { differenceInCalendarDays, fromISODate } from '@/utils/date';
  *
  * A scenario starts from the user's real financial position and applies
  * hypothetical events on top; it never writes to the ledger. The ledger is only
- * read by the service to build the baseline. Survival Mode (WALLN-16) reuses
- * this same engine with future employment income removed.
+ * read by the service to build the baseline. Survival Mode (WALLN-16) shares
+ * this engine's deterministic pure-simulation approach and baseline rules
+ * (accessible cash, recurring/installment equivalents), disabling future
+ * employment income and projecting daily depletion instead of monthly points.
  *
  * Monthly model:
  *   income − fixed expenses − budget-based variable spending = monthly savings

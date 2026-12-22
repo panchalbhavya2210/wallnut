@@ -26,6 +26,8 @@ import { CompactPeriodSheet, PeriodPill } from '@/components/PeriodPicker';
 import { useQuery, useDebouncedValue, useNow } from '@/hooks/useQuery';
 import { usePerfRender } from '@/hooks/usePerf';
 import { useMoney } from '@/hooks/useMoney';
+import { useTimeCurrency } from '@/hooks/useTimeCurrency';
+import { workTimeForAmount } from '@/utils/time-currency';
 import { useDbStore, selectScopeVersion } from '@/stores/db.store';
 import { useSettingsStore } from '@/stores/settings.store';
 import { useUiStore, toast } from '@/stores/ui.store';
@@ -109,6 +111,8 @@ export default function TransactionsScreen() {
   const recordsPeriod = useSettingsStore((state) => state.transactions.recordsPeriod);
   const recordsGrouping = useSettingsStore((state) => state.transactions.recordsGrouping);
   const updateTransactions = useSettingsStore((state) => state.update);
+  const timeCurrency = useTimeCurrency();
+  const workRate = timeCurrency?.canCalculate ? timeCurrency.effectiveHourlyRate : null;
 
   const selectionMode = useUiStore((state) => state.selectionMode);
   const selectedIds = useUiStore((state) => state.selectedIds);
@@ -486,6 +490,7 @@ export default function TransactionsScreen() {
             onDelete={handleRowDelete}
             onEdit={handleRowEdit}
             onReviewed={handleRowReviewed}
+            workRate={workRate}
           />
         </View>
       );
@@ -501,6 +506,7 @@ export default function TransactionsScreen() {
       selectedSet,
       selectionMode,
       showIcons,
+      workRate,
     ],
   );
 
@@ -745,7 +751,7 @@ export default function TransactionsScreen() {
           maxToRenderPerBatch={10}
           windowSize={7}
           removeClippedSubviews={Platform.OS === 'android'}
-          extraData={`${selectionMode}:${selectedIds.join(',')}`}
+          extraData={`${selectionMode}:${selectedIds.join(',')}:${workRate ?? ''}`}
           refreshControl={<RefreshControl refreshing={false} onRefresh={refreshList} tintColor={d.color.mutedInk} />}
           onEndReachedThreshold={0.4}
           onEndReached={loadMore}
@@ -883,6 +889,7 @@ const TransactionRow = React.memo(function TransactionRow({
   onDelete,
   onEdit,
   onReviewed,
+  workRate,
 }: {
   row: TransactionListItem;
   now: Date;
@@ -895,9 +902,11 @@ const TransactionRow = React.memo(function TransactionRow({
   onDelete: (row: TransactionListItem) => void;
   onEdit: (row: TransactionListItem) => void;
   onReviewed: (row: TransactionListItem) => void;
+  workRate: number | null;
 }) {
   const theme = useTheme();
   const d = theme.design;
+  const hideAmounts = useSettingsStore((state) => state.security.hideAmounts);
   const icon = (row.categoryIcon as IconName) ?? (row.isTransfer ? 'swap-horizontal-outline' : 'pricetag-outline');
   const color = row.isTransfer ? d.color.primary : (row.categoryColor ?? d.color.mutedInk);
   const title = row.merchant || row.description || row.categoryName || 'Transaction';
@@ -911,6 +920,10 @@ const TransactionRow = React.memo(function TransactionRow({
   const timeLabel = showDate ? rowDateLabel(row.date, now) : rowTimeLabel(row.date);
   const captureLabel = row.captureSource && row.captureSource !== 'manual' ? CAPTURE_SOURCE_LABELS[row.captureSource] ?? 'Imported' : null;
   const subtitle = [timeLabel, ...metaParts].filter(Boolean).join(' · ');
+  const workTime =
+    workRate && !hideAmounts && row.type === 'expense' && row.amount < 0
+      ? workTimeForAmount(row.amount, workRate)?.compact ?? null
+      : null;
 
   const statusNode = !row.isReviewed ? (
     <Pressable
@@ -964,13 +977,24 @@ const TransactionRow = React.memo(function TransactionRow({
         amountMinor={row.amount}
         amountTone={row.isTransfer ? 'neutral' : 'auto'}
         showSign
-        status={statusNode}
+        status={
+          workTime ? (
+            <View style={{ alignItems: 'flex-end', gap: d.space.micro }}>
+              {statusNode}
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                ≈ {workTime} work
+              </AppText>
+            </View>
+          ) : (
+            statusNode
+          )
+        }
         icon={showIcon ? icon : undefined}
         iconColor={color}
         onPress={() => onPress(row)}
         onLongPress={() => onLongPress(row)}
         selected={selected}
-        accessibilityLabel={`${title}, ${row.isTransfer ? 'transfer' : row.amount < 0 ? 'expense' : 'income'}, ${timeLabel}${row.isReviewed ? '' : ', needs review'}`}
+        accessibilityLabel={`${title}, ${row.isTransfer ? 'transfer' : row.amount < 0 ? 'expense' : 'income'}, ${timeLabel}${row.isReviewed ? '' : ', needs review'}${workTime ? `, about ${workTime} of work` : ''}`}
       />
     </SwipeableRow>
   );

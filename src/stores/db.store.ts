@@ -32,7 +32,8 @@ export type DbDomain =
   | 'imports'
   | 'widgets'
   | 'merchants'
-  | 'sandbox';
+  | 'sandbox'
+  | 'prices';
 
 export const DB_DOMAINS: DbDomain[] = [
   'transactions',
@@ -54,6 +55,7 @@ export const DB_DOMAINS: DbDomain[] = [
   'widgets',
   'merchants',
   'sandbox',
+  'prices',
 ];
 
 /**
@@ -82,6 +84,7 @@ export const DB_DEPENDENCY_MAP: Record<DbDomain, DbDomain[]> = {
   widgets: [],
   merchants: ['dashboard', 'widgets'],
   sandbox: [],
+  prices: [],
 };
 
 /**

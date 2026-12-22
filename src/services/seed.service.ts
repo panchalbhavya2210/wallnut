@@ -1,6 +1,6 @@
 import { getDb, getSqlite } from '@/db/client';
 import { USER_DATA_DELETE_ORDER } from '@/db/tables';
-import { accounts, dashboardWidgets, tags, transactionTags, users } from '@/db/schema';
+import { accounts, dashboardWidgets, priceObservations, tags, transactionTags, users } from '@/db/schema';
 import { asc, eq, gt, sql } from 'drizzle-orm';
 import { listAccounts, recalculateAllBalances } from '@/services/accounts.service';
 import { listCategories, seedDefaultCategories } from '@/services/categories.service';
@@ -14,6 +14,7 @@ import type { Transaction } from '@/db/schema';
 import { addDays, addMonths, startOfMonth, toISODate } from '@/utils/date';
 import { createId } from '@/utils/id';
 import { transactionFingerprint } from '@/utils/hash';
+import { normalizeItemKey } from '@/utils/inflation';
 
 /**
  * Deterministic demo data — 6 months of realistic Indian personal finance:
@@ -447,6 +448,45 @@ export async function seedDemoData(): Promise<void> {
     description: 'Large one-off purchase',
     at: at(),
   });
+
+  /* --------------------------- Price observations --------------------------- */
+  // Item-level price history for the Personal Inflation Index: a small basket
+  // of comparable items across the same six months with realistic changes
+  // (Milk +10%, Brown Bread +11%, Eggs +12.5%, Haircut +33%, Coffee +12%,
+  // Dish Soap unchanged) recorded from receipts.
+  const pricePlan: {
+    name: string;
+    category: string | null;
+    quantity: number;
+    priceFor: (monthsAgo: number) => number;
+    day: number;
+  }[] = [
+    { name: 'Milk', category: 'Groceries', quantity: 4, priceFor: (m) => (m >= 3 ? 60_00 : 66_00), day: 6 },
+    { name: 'Brown Bread', category: 'Groceries', quantity: 2, priceFor: (m) => (m >= 3 ? 45_00 : 50_00), day: 7 },
+    { name: 'Eggs', category: 'Groceries', quantity: 2, priceFor: (m) => (m >= 3 ? 80_00 : 90_00), day: 9 },
+    { name: 'Haircut', category: 'Personal', quantity: 1, priceFor: (m) => (m >= 2 ? 150_00 : 200_00), day: 14 },
+    { name: 'Coffee Beans', category: 'Groceries', quantity: 1, priceFor: (m) => (m >= 3 ? 250_00 : 280_00), day: 11 },
+    { name: 'Dish Soap', category: 'Groceries', quantity: 1, priceFor: () => 120_00, day: 18 },
+  ];
+  const priceRows = [];
+  for (const plan of pricePlan) {
+    for (let m = months - 1; m >= 0; m--) {
+      priceRows.push({
+        id: createId('prc'),
+        itemKey: normalizeItemKey(plan.name),
+        itemName: plan.name,
+        unitPrice: plan.priceFor(m),
+        quantity: plan.quantity,
+        categoryId: plan.category ? catId(plan.category) : null,
+        date: toISODate(dayIn(m, plan.day)),
+        source: 'receipt',
+        createdAt: at(),
+      });
+    }
+  }
+  if (priceRows.length > 0) {
+    await db.insert(priceObservations).values(priceRows);
+  }
 
   /* ------------------------------ Persist rows ------------------------------ */
   const rows: Transaction[] = draft.map((d) => {

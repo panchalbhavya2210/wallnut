@@ -648,6 +648,32 @@ export const shoppingListItems = sqliteTable(
   (table) => [index('shopping_list_items_list_idx').on(table.listId)],
 );
 
+/* --------------------------- Personal inflation ---------------------------- */
+
+/**
+ * Local price history for comparable items (shopping lists, receipts, manual
+ * observations). One row per observed unit price; `itemKey` is the normalised
+ * item name used to compare the same item across periods. Used by the Personal
+ * Inflation Index to weight a baseline basket by quantity.
+ */
+export const priceObservations = sqliteTable(
+  'price_observations',
+  {
+    id: text('id').primaryKey(),
+    itemKey: text('item_key').notNull(),
+    itemName: text('item_name').notNull(),
+    /** Minor units per unit. */
+    unitPrice: integer('unit_price', { mode: 'number' }).notNull(),
+    quantity: integer('quantity', { mode: 'number' }).notNull().default(1),
+    categoryId: text('category_id'),
+    /** ISO date of the purchase. */
+    date: text('date').notNull(),
+    source: text('source').notNull().default('shopping_list'),
+    createdAt: integer('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [index('price_observations_item_date_idx').on(table.itemKey, table.date)],
+);
+
 /* ------------------------------ Shared expenses ------------------------------ */
 
 /**
@@ -933,6 +959,7 @@ export type TransactionAttachment = typeof transactionAttachments.$inferSelect;
 export type Installment = typeof installments.$inferSelect;
 export type SavedReport = typeof savedReports.$inferSelect;
 export type SandboxScenario = typeof sandboxScenarios.$inferSelect;
+export type PriceObservationRow = typeof priceObservations.$inferSelect;
 export type ShoppingList = typeof shoppingLists.$inferSelect;
 export type ShoppingListItem = typeof shoppingListItems.$inferSelect;
 export type SharedGroup = typeof sharedGroups.$inferSelect;

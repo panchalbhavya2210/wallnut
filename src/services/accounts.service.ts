@@ -77,6 +77,17 @@ export function isSpendable(type: AccountType): boolean {
   return !isLiability(type) && !isInvestment(type) && type !== 'insurance';
 }
 
+/**
+ * Accessible liquid cash shared by Survival Mode and the Financial Sandbox:
+ * spendable accounts counted in the total balance. Investments, insurance,
+ * liabilities and unused credit limits are never accessible cash.
+ */
+export function isAccessibleCashAccount(
+  account: Pick<Account, 'type' | 'includeInTotalBalance'>,
+): boolean {
+  return account.includeInTotalBalance && isSpendable(account.type);
+}
+
 /** Types where "outstanding balance" means money owed (credit report). */
 export function isCreditLike(type: AccountType): boolean {
   return type === 'credit_card' || type === 'loan' || type === 'mortgage';

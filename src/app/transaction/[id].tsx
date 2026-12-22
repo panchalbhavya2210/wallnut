@@ -15,6 +15,9 @@ import { ErrorBlock, LoadingBlock } from '@/components/ui/feedback';
 import { PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
+import { useMoney } from '@/hooks/useMoney';
+import { useTimeCurrency } from '@/hooks/useTimeCurrency';
+import { workTimeForAmount } from '@/utils/time-currency';
 import { toast } from '@/stores/ui.store';
 import { addAttachment, deleteAttachment, listAttachments } from '@/services/attachments.service';
 import { ACCOUNT_TYPE_LABELS, getAccount } from '@/services/accounts.service';
@@ -59,6 +62,8 @@ export default function TransactionDetailScreen() {
   const theme = useTheme();
   const d = theme.design;
   const layout = useDesignLayout();
+  const money = useMoney();
+  const timeCurrency = useTimeCurrency();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
 
@@ -110,6 +115,10 @@ export default function TransactionDetailScreen() {
   const captureLabel =
     detail.captureSource && detail.captureSource !== 'manual'
       ? CAPTURE_SOURCE_LABELS[detail.captureSource] ?? 'Imported'
+      : null;
+  const workTime =
+    detail.type === 'expense' && !isTransfer && timeCurrency?.canCalculate && !money.hidden
+      ? workTimeForAmount(Math.abs(signedAmount), timeCurrency.effectiveHourlyRate)
       : null;
   const iconColor = isTransfer ? d.color.primary : (category?.color ?? d.color.primary);
   const iconName = ((isTransfer ? 'swap-horizontal-outline' : category?.icon) as IconName) ?? 'pricetag-outline';
@@ -268,9 +277,16 @@ export default function TransactionDetailScreen() {
             }
             qualifier={dateLabel}
             supporting={
-              <AppText variant="meta" style={{ color: d.color.onFocal }}>
-                {isTransfer ? `Transfer · ${accountLine}` : `Account · ${accountLine}`}
-              </AppText>
+              <View style={{ gap: d.space.tight }}>
+                <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                  {isTransfer ? `Transfer · ${accountLine}` : `Account · ${accountLine}`}
+                </AppText>
+                {workTime ? (
+                  <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                    ≈ {workTime.long} of work at your effective hourly rate
+                  </AppText>
+                ) : null}
+              </View>
             }
           />
 

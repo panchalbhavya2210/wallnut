@@ -4,6 +4,8 @@ import type { AccentName } from '@/theme/colors';
 import type { CornerStyle } from '@/theme/radius';
 import type { PeriodPreset } from '@/utils/date';
 import type { CurrencyCode } from '@/utils/money';
+import type { TimeCurrencySettings } from '@/utils/time-currency';
+import type { SurvivalBucket, SurvivalProfile } from '@/utils/survival';
 import type { PdfStatementTemplate } from '@/utils/pdf-statement';
 
 /**
@@ -194,12 +196,22 @@ export interface StatementSettings {
   pdfTemplates: PdfStatementTemplate[];
 }
 
+export interface SurvivalSettings {
+  profile: SurvivalProfile;
+  customFlexiblePct: number;
+  customDiscretionaryPct: number;
+  /** Per-category overrides keyed by category id (or `__uncategorised__`). */
+  categoryBuckets: Record<string, SurvivalBucket>;
+}
+
 export interface SettingsGroups {
   general: GeneralSettings;
   appearance: AppearanceSettings;
   charts: ChartsSettings;
   dashboard: DashboardSettings;
   finance: FinanceSettings;
+  timeCurrency: TimeCurrencySettings;
+  survival: SurvivalSettings;
   transactions: TransactionSettings;
   budgets: BudgetSettings;
   security: SecuritySettings;
@@ -264,6 +276,21 @@ export const DEFAULT_SETTINGS: SettingsGroups = {
     excludeTransfersFromSpending: true,
     autoPostRecurring: true,
     emergencyReserve: 0,
+  },
+  timeCurrency: {
+    enabled: true,
+    autoIncome: true,
+    monthlyIncome: 0,
+    workingDaysPerMonth: 22,
+    workingHoursPerDay: 8,
+    commutingHoursPerDay: 0,
+    workRelatedExpenses: 0,
+  },
+  survival: {
+    profile: 'current',
+    customFlexiblePct: 70,
+    customDiscretionaryPct: 50,
+    categoryBuckets: {},
   },
   transactions: {
     rememberMerchant: true,

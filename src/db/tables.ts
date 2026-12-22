@@ -36,6 +36,7 @@ export const USER_DATA_TABLES = [
   'sandbox_scenarios',
   'shopping_lists',
   'shopping_list_items',
+  'price_observations',
   'import_batches',
   'import_drafts',
 ] as const;

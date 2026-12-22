@@ -1,11 +1,12 @@
 import { asc, eq, sql } from 'drizzle-orm';
 
 import { getDb } from '@/db/client';
-import { shoppingListItems, shoppingLists, type ShoppingList, type ShoppingListItem } from '@/db/schema';
+import { priceObservations, shoppingListItems, shoppingLists, type ShoppingList, type ShoppingListItem } from '@/db/schema';
 import { createTransaction } from '@/services/transactions.service';
 import { notifyDbChanged } from '@/stores/db.store';
 import { toISODate } from '@/utils/date';
 import { createId } from '@/utils/id';
+import { normalizeItemKey } from '@/utils/inflation';
 
 /**
  * Shopping lists — a plan with item names and prices. Nothing here touches the
@@ -204,10 +205,31 @@ export async function convertShoppingListToTransaction(
     })),
   });
 
+  const completedAt = Date.now();
   await db
     .update(shoppingLists)
-    .set({ status: 'completed', transactionId: transaction.id, completedAt: Date.now(), updatedAt: Date.now() })
+    .set({ status: 'completed', transactionId: transaction.id, completedAt, updatedAt: completedAt })
     .where(eq(shoppingLists.id, listId));
-  notifyDbChanged(['transactions']);
+
+  // Snapshot item prices for the Personal Inflation Index so this purchase's
+  // unit prices become part of the local price history for comparable items.
+  const observationRows = items
+    .filter((item) => item.price > 0 && item.name.trim().length > 0)
+    .map((item) => ({
+      id: createId('prc'),
+      itemKey: normalizeItemKey(item.name),
+      itemName: item.name.trim(),
+      unitPrice: Math.round(item.price),
+      quantity: Math.max(1, Math.round(item.quantity)),
+      categoryId: input.categoryId ?? null,
+      date,
+      source: 'shopping_list',
+      createdAt: completedAt,
+    }));
+  if (observationRows.length > 0) {
+    await db.insert(priceObservations).values(observationRows);
+  }
+
+  notifyDbChanged(['transactions', 'prices']);
   return { transactionId: transaction.id, total };
 }
