@@ -1,7 +1,7 @@
 # Wallnut — project status & living task list
 
 > **Read this first.** This file is the handoff document for any new session
-> (human or agent). Keep it updated as work lands. Last updated: 2026-12-21 (Pass 29: DESIGN.md v1.0 redesign Phases 1–9 complete on web preview — contract tokens across every route, shared primitives, Home/Transactions/Composer/Calendar, Accounts/Budgets/Goals/Debts/Shared/Recurring/Installments/Investments/Shopping, Insights/Categories/Merchants/Reports/Charts, Inbox/Review/Import/Data/Merchants/Categories/Rules/Templates/Tags/AI/Quick entry/Onboarding/Settings, widgets + lock surfaces, verification scripts; Pass 28: UI consistency + latest Material library + chart settings — React Native Paper 5.15.4, `Settings → Charts`, one drawer, primary-only bottom nav, Insights swipe/range persistence, notification panel, AI composer fill, widget M3 palette; Pass 27: Material 3 Expressive overhaul — M3 token system, compact M3 type scale, tonal palette default, phone-width web preview, always-visible bottom navigation, M3 components + calendar/ledger cells, Android back-stack policy and double-back-to-exit; Pass 26: Android sheet/modal reliability — every native `Modal` sheet replaced by one portal-based `@gorhom/bottom-sheet` engine, nested filter → picker → date stacks, back button + keyboard handling, global drawer overlay; Pass 25: Wallnut 2.0 overhaul — black/indigo design system, five-tab navigation + floating add, drawer query prefetch, Insights Overview/Categories/Trends/Merchants, correct merchant net spend + drill-down, category delete history safety, export CSV/JSON repair, amount calculator, daily notification check-in; Pass 24: global drawer access on pushed screens, boxy/round shape setting, settings cleanup, seamless gradients; Pass 23: drawer/navigation fix; Pass 22: Home polish; Pass 21: statement import P1 + Quick Actions + performance).
+> (human or agent). Keep it updated as work lands. Last updated: 2026-12-22 (Pass 31: Transaction Inbox P2 — on-device PDF statement import (`pdfjs-dist` legacy build on web with the worker run on the main thread; `expo-pdf-text-extract` PDFBox/PDFKit on Android/iOS) with a confirm-columns step, live row preview and saved per-bank layouts; review-sheet split + mark-as-transfer with directional transfer accounting; per-rule Apply silently / Suggest only wording; Settings → Privacy statement retention controls (originals never kept, staged data / saved layouts / import history deletion, account numbers scrubbed from committed metadata); verified 224 tests, verify-pdf 75/75 and all web regressions; Pass 29: DESIGN.md v1.0 redesign Phases 1–9 complete on web preview — contract tokens across every route, shared primitives, Home/Transactions/Composer/Calendar, Accounts/Budgets/Goals/Debts/Shared/Recurring/Installments/Investments/Shopping, Insights/Categories/Merchants/Reports/Charts, Inbox/Review/Import/Data/Merchants/Categories/Rules/Templates/Tags/AI/Quick entry/Onboarding/Settings, widgets + lock surfaces, verification scripts; Pass 28: UI consistency + latest Material library + chart settings — React Native Paper 5.15.4, `Settings → Charts`, one drawer, primary-only bottom nav, Insights swipe/range persistence, notification panel, AI composer fill, widget M3 palette; Pass 27: Material 3 Expressive overhaul — M3 token system, compact M3 type scale, tonal palette default, phone-width web preview, always-visible bottom navigation, M3 components + calendar/ledger cells, Android back-stack policy and double-back-to-exit; Pass 26: Android sheet/modal reliability — every native `Modal` sheet replaced by one portal-based `@gorhom/bottom-sheet` engine, nested filter → picker → date stacks, back button + keyboard handling, global drawer overlay; Pass 25: Wallnut 2.0 overhaul — black/indigo design system, five-tab navigation + floating add, drawer query prefetch, Insights Overview/Categories/Trends/Merchants, correct merchant net spend + drill-down, category delete history safety, export CSV/JSON repair, amount calculator, daily notification check-in; Pass 24: global drawer access on pushed screens, boxy/round shape setting, settings cleanup, seamless gradients; Pass 23: drawer/navigation fix; Pass 22: Home polish; Pass 21: statement import P1 + Quick Actions + performance).
 >
 > **DESIGN CONTRACT OVERRIDE (mandatory):** The current visual design documented below is **not** the target and no longer an acceptable baseline. **`DESIGN.md` at the repository root is the mandatory design contract for every visible surface and every UI/UX change — read it completely before touching any UI and follow §01–§13 without exception.** Where this file or existing code conflicts with `DESIGN.md`, `DESIGN.md` wins. Preserve all routes, features, business logic, data, preferences and financial calculations while redesigning. Redesign is tracked in Jira as epic WALLN-36, phases WALLN-37..WALLN-45.
 >
@@ -60,6 +60,14 @@ powershell -ExecutionPolicy Bypass -File scripts/build-apk.ps1   # widgets need 
 * `scripts/verify-notifications.mjs` — bell → notification panel → close →
   reopen (10 checks). Run after touching `NotificationPanel`, `HeaderBell` or
   the inbox service.
+* `scripts/verify-pdf.mjs` — headless PDF statement regression: generates
+  synthetic Flate-compressed bank/card statement PDFs, imports one through the
+  confirm-columns step (live preview, saved layout), edits the staged rows
+  (split across categories, mark as transfer + pick another account), checks
+  reconciliation, confirms, verifies the ledger detail (splits + transfer), then
+  reuses the saved layout, deletes staged data / layouts / history from
+  Settings → Security & privacy and checks the signed-amount layout (75 checks).
+  Run after touching PDF import, the review edit sheet or statement privacy controls.
 * Screenshots for the user live in `screenshots/`.
 * **Never re-introduce `metro.config.js` beyond `config.resolver.assetExts.push('wasm')`**:
   overriding the middleware or Babel transformer breaks Metro's worker chunking
@@ -138,7 +146,16 @@ src/
   services/import/         statement import pipeline: sources → normalize → validate → local rules → dedupe → preview → commit
                            (`pipeline.ts` is pure and unit-tested; `staging.service.ts` persists previews as
                            `import_batches` + `import_drafts` — a file never writes to the ledger directly;
-                           CSV stages today, OFX/QFX + PDF planned — §7 “Transaction Inbox”)
+                           CSV, OFX/QFX and PDF stage today — §7 “Transaction Inbox”)
+  services/import/pdfText.ts / pdfText.web.ts / pdfText.native.ts
+                           PDF text-extraction bridge (platform split): `pdfText.web.ts` loads `pdfjs-dist`
+                           legacy as lazy chunks and exposes the worker module on `globalThis.pdfjsWorker`
+                           (fake worker on the main thread — no worker URL/CDN/network); `pdfText.native.ts`
+                           uses `expo-pdf-text-extract` (PDFBox on Android, PDFKit on iOS; password-protected
+                           reads supported). Returns plain lines; originals and passwords are never stored/logged.
+  utils/pdf-statement.ts   pure PDF statement line parser: header/keyword column detection, date-order &
+                           debit/credit/balance options, running-balance direction inference, wrapped-narration
+                           merging, opening/closing + period facts, per-bank template signatures/upsert (unit-tested);
   services/inbox.service.ts Financial Inbox: ONE attention queue derived from review + recurring + upcoming + goals + shared (dismissals only)
   services/review.service.ts review queue (uncategorised / unreviewed / duplicate / large / broken transfer) + duplicate groups
   services/rules.service.ts  rules engine CRUD; reachability matching is pure in utils/rules.ts
@@ -404,10 +421,17 @@ index.ts                   custom entry: registers widget task handler, then exp
   - **Phase 8** (WALLN-44): lock surfaces (opaque canvas `LockScreen`, token PIN dots/keys 3-col/8-gap/52 dp/labeled delete, biometrics 48 dp), contract `PinPad` reused by security PIN sheet, `FormSheet` footer/fields, `PickerSheet` tokens + `hexToRgba`, confirm sheet tokens, overflow/sheets call sites audited.
   - **Verification**: `npm run typecheck` clean; `npm test` 198/198; web export rebuilt and served on :8081; `verify-m3` 14/14; `verify-modals` 33/33 (apply step now clicks `Show …`); `verify-notifications` 10/10; `verify-lock` 8/8 (updated switch lookup to `role="switch"`); new `scripts/verify-phase9.mjs` 21/21 (privacy Home/Insights, dark + AMOLED true black, 320 dp + agenda calendar + Extra-large text, 600/840 panes, `₹1,23,45,678.99` + long merchant composer, no console errors); `scripts/capture-screens.mjs` 50/50 static routes with markers captured to `screenshots/01-home.png … 50-onboarding.png`; detail drill-down smoke 11/11 (`phase9-*-detail.png`). Full record + **Unverified** items (Android hardware/widgets/keyboard/back/TalkBack, 10k-row perf trace, landscape keyboard, 412×915) in `DESIGN_CHECKLIST.md`.
 
+* **Pass 31 (Transaction Inbox P2 — PDF statement import, review split/transfer, privacy controls — 2026-12-22)**:
+  - **PDF statement import (P2)**: new `Import PDF statement` row (and PDF files dropped into the CSV/OFX picker are detected by name/MIME). Text is extracted on-device through the platform bridge `services/import/pdfText` — `pdfText.web.ts` dynamically loads `pdfjs-dist@6.5.438` legacy build + worker module as on-demand web chunks (worker runs on the main thread via `globalThis.pdfjsWorker`; no CDN, no separate worker URL, nothing fetched from the network) and reconstructs text lines by y/x coordinates; `pdfText.native.ts` uses `expo-pdf-text-extract@1.1.0` (Apache PDFBox on Android, PDFKit on iOS). Password-protected PDFs raise a dedicated password sheet (`PdfPasswordSheet`) whose value lives only in local component state for that read — never persisted, logged or sent anywhere; incorrect passwords stay in the sheet with an inline error. Scanned/no-text PDFs and damaged files fail with honest messages; the original file is never copied into Wallnut. Web export adds lazy `pdf/*.js` + `worker-*.js` chunks to the web build only; Android export resolves the native bridge (`9.2 MB` hbc) and `expo-pdf-text-extract` autolinks and compiles against SDK 57 (`:expo-pdf-text-extract:compileDebugKotlin` BUILD SUCCESSFUL).
+  - **Confirm columns + saved per-bank layouts**: `utils/pdf-statement.ts` is a pure, 11-test parser over extracted lines. It detects the table header keywords (Date, Description/Narration, Reference, Withdrawal/Debit, Deposit/Credit, Amount, Balance), suggests the layout name from the statement header, and lets the user change date order (Day/Month/Year · Month/Day/Year · Year/Month/Day), amount columns (separate debit & credit vs one signed amount) and whether a running balance column exists — with a live preview of the recognised rows and warnings. Direction is resolved from explicit sign/parenthesis/Dr-Cr first, then the running-balance delta (with a mismatch warning), else a conservative expense fallback that is called out in warnings. Wrapped narration lines are appended; opening/closing balances and statement period are detected for reconciliation (closing balance + net movement, honest `Can't reconcile` otherwise). Confirming with Preview import upserts a `PdfStatementTemplate` into the new `statements` settings group keyed by a digit-stripped header signature (cap 20); the next statement from that bank opens with “Saved layout applied — <name>” and the confirmed options prefilled. Privacy: no PDF original is ever stored; only staged drafts exist until review and they are deleted on resolution/abandon.
+  - **Import review sheet: split & mark as transfer**: migration `0012` adds `import_drafts.transfer_account_id` + `import_drafts.splits` (JSON). The review edit sheet now owns its nested pickers and adds a **Transfer** row type with an “Other account” picker (direction-aware: a debit moves money from the draft account to the picked account; a credit moves it from the picked account into the draft one) and a **Split across categories** flow reusing the shared `SplitSheet` (extracted from the composer into `components/SplitSheet.tsx`). Splits must sum to the row amount before saving and are written as `transaction_splits` rows in the same SQL transaction as the confirmed transaction (`insertImportedTransactions`); transfers persist as real transfer rows (isTransfer + destination, category cleared, balances updated for both accounts, never counted as spending). `draftSignedAmount` projects transfer drafts by their original sign so reconciliation stays exact after edits; the review row shows “Transfer with <account>” / “N splits”; confirming validates transfer destination (different account) and split totals. Reconciliation projection still counts every checked staged row.
+  - **Privacy & retention controls**: `Settings → Security & privacy` gains a Statement imports group — “Originals are never kept” (files read on device and discarded, passwords never stored/logged, no upload), staged statement data list with per-import “Delete” (delete everything from that import) + “Delete all staged data”, saved PDF layouts list + delete, and import history count + delete (removes completed `import_batches` metadata and clears `transactions.import_batch_id`, keeping the ledger rows and their imported label). Committed import metadata is scrubbed of account number/bank ID when a batch resolves (`refreshBatch`), and staging tables remain excluded from backups/cleared on restore. The review screen's Abandon import remains the per-import destructive action; `getStatementDataSummary`, `deleteAllStagedImportData`, `purgeImportHistory` back the controls.
+  - **Rules wording**: the per-rule mode switch now reads **Suggest only / Apply silently** in the editor and list labels (“Applies silently” / “Suggests only”), making the explicit opt-in to silent application clear.
+  - **Verification**: `npm run typecheck` clean; `npm test` **224/224** (15 files; new `tests/pdf-statement.test.ts` 11 tests + transfer row test in `tests/statement-import.test.ts`); web export rebuilt; new `scripts/verify-pdf.mjs` **75/75** with zero console errors (screenshots `phase9-pdf-columns`, `phase9-pdf-preview`, `phase9-pdf-review-matched`, `phase9-pdf-edit-sheet`, `phase9-pdf-split`, `phase9-pdf-review-split`, `phase9-pdf-review-transfer`, `phase9-pdf-imported`, `phase9-pdf-detail-splits`, `phase9-pdf-detail-transfer`, `phase9-pdf-layout-reused`, `phase9-pdf-signed-layout`, `phase9-privacy-statements`). Existing regressions re-run: `verify-m3` 14/14, `verify-modals` 33/33, `verify-notifications` 10/10, `verify-lock` 8/8, `verify-phase9` 21/21, `verify-ofx` 32/32, `verify-statement` updated (dynamic recent dates, current review copy, aria-label edit opener) and passing. `verify-statement.mjs` had been stale since the redesign (old review copy + old edit label + fixed October dates).
+  - **Honest gaps / Unverified**: no encrypted PDF fixture exists in the repo, so the password prompt's success path was not browser-verified end-to-end (wrong/no-password error mapping and the sheet UI are covered by code + typecheck; PDFBox/pdf.js password APIs are used as documented); Android/iOS native extraction on real hardware (PDFBox/PDFKit output spacing vs pdfjs line reconstruction) is **Unverified** until the next device APK; a bank PDF with unusual encoding/columns may need the date-order/amount/balance options or manual review edits. Added `expo-pdf-text-extract` (native) and `pdfjs-dist` (web) dependencies — the next APK build needs `npx expo prebuild` (CI does this automatically; native module compiled locally against SDK 57 but no full APK was built in this pass). No changes to financial math beyond transfer/split writes through existing services; imports still never touch the ledger before confirmation.
+
 ### Priorities (user-set, 2026-10-16)
-1. **Transaction Inbox + statement import + merchant memory** — **P1 landed (Pass 21)**: staging tables,
-   review screen, capture source, suggest-mode merchant memory. Remaining: OFX/QFX (cheap, same staging),
-   statement reconciliation, PDF extraction spike, retention controls in Settings → Privacy. See §7.
+1. **Transaction Inbox + statement import + merchant memory** — **landed**: P1 CSV + staging + merchant memory (Pass 21), P3 OFX/QFX + reconciliation (Pass 30), P2 PDF extraction + confirm-columns + saved per-bank layouts + review split/mark-transfer + Settings → Privacy statement controls (Pass 31). Remaining honest gaps: password-protected PDF success path needs a real fixture/device test, XLSX is low priority. See §7.
 2. **Flexible budget cycles** — periods that follow payday / statement cycles. See §7.
 3. Then the rest of §7 in order.
 
@@ -618,9 +642,12 @@ Import (bank statement / export file)  →  Review (staged drafts)  →  Confirm
 `services/merchant.service.ts`, `utils/inbox.ts` priorities, `transactions.fingerprint` /
 `is_reviewed` / `capture_source` / `import_batch_id`, `/import/[batchId]` review screen.
 
-**Missing**: a PDF text extractor + per-bank templates, statement reconciliation, retention
-controls in Settings → Privacy, split / mark-transfer actions inside the review sheet
-(the composer covers splits afterwards), and OFX/QFX parsing over the same staging layer.
+**Missing**: XLSX import (low priority), PDF password success path verified against a real
+encrypted statement (the prompt/error mapping exists; no encrypted fixture is committed),
+device hardware verification of native PDF extraction spacing + Android hardware checks
+(widgets, keyboard, back, TalkBack) — **Unverified** until a device APK. Split / mark-transfer
+editing inside the review sheet and statement retention controls landed in Pass 31; account
+numbers are scrubbed from committed batch metadata and originals are never stored.
 
 **Work breakdown (in order — each slice ships and verifies on its own)**
 
@@ -633,19 +660,36 @@ controls in Settings → Privacy, split / mark-transfer actions inside the revie
    skip, bulk confirm, duplicate handling (“Clear them”, auto-skipped on bulk confirm),
    **Later**, abandon, progress “N of M reviewed”, Inbox + Data entrances. Split / mark
    transfer from the review sheet remain for a later slice.
-4. ~~Merchant memory~~ — **done (Pass 21)**: “Always suggest this category” writes a
+4. ~~Merchant memory~~ — **done (Pass 21 + Pass 31)**: “Always suggest this category” writes a
    suggest-mode rule + merchant alias; imports preselect it and explain the source
-   (“From ‘Remember Amazon’”), nothing applies silently. An explicit per-rule “apply
-   silently” switch in the rules editor is still to do.
-5. Reconciliation card: statement opening/closing balance + totals vs the account's ledger
-   for the same window (pure comparator in `utils/`, service reads the window).
-6. PDF: extraction spike (pdfjs vs native) → generic text-line parser + saved per-bank
-   templates → password/unsupported states → staged review (same screens as P1).
-7. OFX/QFX parser over the same staging layer.
-8. Settings → Privacy: retention controls (“delete originals after import” default on,
-   “keep an encrypted copy” opt-in) and “delete everything from this import”. (Pass 21
-   already deletes staged drafts on resolution/abandon and keeps them out of backups —
-   the visible controls are still to come.)
+   (“From ‘Remember Amazon’”), nothing applies silently. The per-rule apply/suggest
+   choice *is* the “apply silently” switch — the rule editor and rule list now label
+   the modes **Apply silently** / **Suggest only** explicitly (Pass 31).
+5. ~~Reconciliation card~~ — **done (Pass 30, extended to PDF in Pass 31)**: statement
+   opening/closing balance + totals vs the account's ledger for the same window
+   (pure comparator in `utils/reconcile.ts`, service reads the window); PDF statements
+   detected opening/closing balances and period flow into the same card.
+6. ~~PDF~~ — **done (Pass 31)**: extraction bridge `services/import/pdfText(.web|.native).ts`
+   (`pdfjs-dist` legacy on web with the fake worker on the main thread; `expo-pdf-text-extract`
+   / PDFBox + PDFKit on device), pure line parser + header/column detection + confirm-columns
+   step with live row preview, saved per-bank layouts in the `statements` settings group,
+   password sheet (value kept in memory only; PDFBox/pdf.js password APIs), honest
+   no-text/scanned/invalid states, statement meta for reconciliation, staged review through
+   the existing pipeline. Password success path and native extraction spacing on real
+   hardware remain Unverified (no encrypted fixture in repo; no device APK built this pass).
+7. ~~OFX/QFX parser over the same staging layer~~ — **done (Pass 30)**: pure parser
+   (`utils/ofx.ts`), OFX mapping, statement details, migration 0011 `statement_meta`,
+   reconciliation, `verify-ofx.mjs` (32 checks).
+8. ~~Settings → Privacy retention controls~~ — **done (Pass 31)**: `Settings → Security & privacy`
+   → **Statement imports**: “Originals are never kept” statement (files read on device and
+   discarded, passwords never stored/logged, no upload), staged batches list with per-import
+   **Delete** (“delete everything from this import”) + **Delete all staged data**, saved PDF
+   layouts list + delete, and **Delete import history** (completed batch metadata + clears
+   `transactions.import_batch_id`, ledger rows and their imported label stay). Resolved batches
+   already delete drafts and scrub account number/bank ID from committed metadata; staging
+   tables remain excluded from backups and cleared on restore. A “keep an encrypted copy”
+   opt-in is deliberately **not** offered because originals are never persisted (SQLite is
+   not encrypted) — the UI states this honestly.
 
 ### Flexible budget cycles (planned — user brief, 2026-10-16)
 
@@ -695,7 +739,7 @@ the period labels, with a per-budget override chip in the budget editor.
 | 2 | Credit cards own system | **Partial** — limit/available/utilisation, statement + due days, min payment in the editor; still to do: statement panel + min/full due surfaced on the card, one-tap "Pay card" (bank → card transfer, never an expense) |
 | 3 | Safe-to-spend flagship | **Partial** — per-budget safe-to-spend exists; global flagship (income − bills − savings − commitments, per-day) still to do |
 | 4 | Net worth understands everything + monthly history | **Mostly done** — accounts (+flags) + receivables − payables across every screen and the trend; month table still to do |
-| 5 | Statement import | **Partial — PDF/OFX is the #1 next feature (§7 “Transaction Inbox”)** — CSV/JSON wizard live (map → preview → dedupe → review → commit); next: staged drafts, review screen, merchant memory, reconciliation, then PDF (on-device text extraction) and OFX/QFX |
+| 5 | Statement import | **Done (CSV, JSON, OFX/QFX, PDF)** — shared map/preview/dedupe → staged review → confirm pipeline; OFX/QFX + reconciliation (Pass 30); on-device PDF text extraction, confirm-columns step with live preview, saved per-bank layouts, password sheet, scanned-PDF honest failure, review split + mark-transfer, privacy retention controls (Pass 31). XLSX is the only remaining format (no priority) |
 | 6 | SMS transaction detection | **Architecture ready** (`src/services/sms/`); native Android receiver + tri-state setting still to do — **best-effort convenience only, deliberately behind file-based import** |
 | 7 | Rules engine | **Done** (rules + editor). Advanced AND/OR conditions are future |
 | 8 | Recurring detection | **Done** — `detectRecurringCandidates()` finds monthly patterns from history; confirmed candidates become manual-confirmation schedules (Inbox + Recurring screen). Multi-day monthly schedules still to do |
@@ -959,8 +1003,27 @@ the period labels, with a per-budget override chip in the budget editor.
     modals 33/33, notifications 10/10, lock 8/8, phase9 21/21, ofx 32/32; Android x86_64 debug
     emulator verified PIN setup/hash/unlock, biometrics enable prompt, auto lock prompt, cold start.
 
+- **Pass 31 — PDF statement import, review split/transfer, statement privacy (2026-12-22)**:
+  - PDF import (P2) through the shared staged pipeline with a pure line parser (`utils/pdf-statement.ts`),
+    on-device extraction bridge (`pdfText.web.ts` pdfjs-dist legacy, `pdfText.native.ts` expo-pdf-text-extract /
+    PDFBox + PDFKit), confirm-columns step with live row preview, saved per-bank layout templates
+    (`statements` settings group), password sheet (in-memory only), honest no-text/invalid states and
+    PDF statement facts feeding reconciliation.
+  - Review edit sheet gained split-across-categories (shared `SplitSheet` extracted from the composer)
+    and mark-as-transfer with an “Other account” picker; migration `0012` adds `import_drafts.transfer_account_id`
+    + `splits`; confirm writes split rows + real directional transfer rows atomically through existing
+    services, with reconciliation projecting transfer drafts by their original sign.
+  - Settings → Security & privacy “Statement imports” group: originals-never-kept statement, per-import /
+    bulk staged-data deletion, saved layouts deletion, import-history deletion; committed batch metadata
+    is scrubbed of account number/bank ID when resolved. Rules editor/list wording: Apply silently / Suggest only.
+  - Verified: typecheck clean; 224 unit tests; web export rebuilt; new `verify-pdf.mjs` 75/75 + zero console
+    errors; all prior web regressions re-run green (verify-statement.mjs modernised); Android JS export +
+    `expo-pdf-text-extract` autolink + `:expo-pdf-text-extract:compileDebugKotlin` BUILD SUCCESSFUL.
+    Unverified: password-protected PDF success path in browser (no encrypted fixture), native extraction on
+    real Android hardware (next APK), 10k-row perf/TalkBack as before. Full detail in §4.
+
 ### Verification commands
-`npm run typecheck` · `npm test` · `npx expo export --platform web` · `node scripts/serve-web.mjs 8081` · `node scripts/verify-m3.mjs http://localhost:8081` · `node scripts/verify-modals.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081 home 390 844 "Assets"` · `node scripts/verify-statement.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081/quick-entry quick-entry 390 844 "Quick Entry"` · `node scripts/verify-web.mjs http://localhost:8081/settings/widgets settings-widgets 390 844 "Widgets enabled"` · `node scripts/capture-screens.mjs http://localhost:8081 390 844` · `node scripts/verify-lock.mjs http://localhost:8081` · `node scripts/verify-shopping.mjs http://localhost:8081` · `node scripts/verify-shared.mjs http://localhost:8081` · `node scripts/verify-trip.mjs http://localhost:8081` · `node scripts/verify-inbox.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081/transactions transactions 390 844 "Transactions"` · `node scripts/verify-web.mjs http://localhost:8081/analytics insights 390 844 "Total spending"` · `node scripts/verify-web.mjs http://localhost:8081/category-trends trends 390 844 "MONTH ON MONTH"` · `node scripts/verify-web.mjs http://localhost:8081/settings/dashboard widgets 390 844 "Widgets"`
+`npm run typecheck` · `npm test` · `npx expo export --platform web` · `node scripts/serve-web.mjs 8081` · `node scripts/verify-m3.mjs http://localhost:8081` · `node scripts/verify-modals.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081 home 390 844 "Assets"` · `node scripts/verify-statement.mjs http://localhost:8081` · `node scripts/verify-pdf.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081/quick-entry quick-entry 390 844 "Quick Entry"` · `node scripts/verify-web.mjs http://localhost:8081/settings/widgets settings-widgets 390 844 "Widgets enabled"` · `node scripts/capture-screens.mjs http://localhost:8081 390 844` · `node scripts/verify-lock.mjs http://localhost:8081` · `node scripts/verify-shopping.mjs http://localhost:8081` · `node scripts/verify-shared.mjs http://localhost:8081` · `node scripts/verify-trip.mjs http://localhost:8081` · `node scripts/verify-inbox.mjs http://localhost:8081` · `node scripts/verify-web.mjs http://localhost:8081/transactions transactions 390 844 "Transactions"` · `node scripts/verify-web.mjs http://localhost:8081/analytics insights 390 844 "Total spending"` · `node scripts/verify-web.mjs http://localhost:8081/category-trends trends 390 844 "MONTH ON MONTH"` · `node scripts/verify-web.mjs http://localhost:8081/settings/dashboard widgets 390 844 "Widgets"`
 
 > Widgets are native: verify them only in a real build (`npx expo prebuild --platform android` then `scripts/build-apk.ps1`), never in Expo Go or the web preview.
 

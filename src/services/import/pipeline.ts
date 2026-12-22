@@ -30,7 +30,7 @@ export const IMPORT_SOURCES: ImportSource[] = [
   { id: 'sms', label: 'Bank SMS', available: false },
   { id: 'xlsx', label: 'Excel file', available: false },
   { id: 'ofx', label: 'OFX / QFX statement', available: true },
-  { id: 'pdf', label: 'PDF statement', available: false },
+  { id: 'pdf', label: 'PDF statement', available: true },
   { id: 'api', label: 'Bank connection', available: false },
 ];
 
@@ -76,6 +76,8 @@ export interface DraftTransaction {
   /** Suggest-mode rule output: review shows and preselects it, never applies it silently. */
   suggestedCategoryId?: string | null;
   suggestedRuleName?: string | null;
+  /** Explicitly marked as a transfer in the import review (destination account). */
+  transferAccountId?: string | null;
 }
 
 export interface ValidatedTransaction extends DraftTransaction {
@@ -325,6 +327,7 @@ export function stagedDraftToDraftTransaction(draft: {
   categoryId: string | null;
   suggestedCategoryId: string | null;
   accountId: string | null;
+  transferAccountId?: string | null;
 }): DraftTransaction {
   return {
     sourceRow: draft.sourceRow,
@@ -339,6 +342,7 @@ export function stagedDraftToDraftTransaction(draft: {
     notes: draft.notes,
     categoryId: draft.categoryId ?? draft.suggestedCategoryId ?? null,
     accountId: draft.accountId,
+    transferAccountId: draft.transferAccountId ?? null,
   };
 }
 
@@ -406,11 +410,13 @@ export function toTransactionRows(
     // Suggestions are deliberately excluded here: only an explicit choice (or
     // a statement/rule value) may be written. A suggested-only row stays
     // uncategorised and lands in review — it is never applied silently.
-    const categoryId =
-      draft.categoryId ??
-      (draft.categoryName ? options.categoryIdByName.get(draft.categoryName.toLowerCase()) : null) ??
-      options.defaultCategoryId ??
-      null;
+    const isTransfer = draft.type === 'transfer';
+    const categoryId = isTransfer
+      ? null
+      : (draft.categoryId ??
+        (draft.categoryName ? options.categoryIdByName.get(draft.categoryName.toLowerCase()) : null) ??
+        options.defaultCategoryId ??
+        null);
     return {
       id: createId('txn'),
       accountId: draft.accountId ?? options.accountId,
@@ -422,8 +428,8 @@ export function toTransactionRows(
       date: draft.date ?? toISODate(new Date()),
       notes: draft.notes,
       reference: draft.reference,
-      isTransfer: false,
-      transferAccountId: null,
+      isTransfer,
+      transferAccountId: isTransfer ? (draft.transferAccountId ?? null) : null,
       isRecurring: false,
       recurringId: null,
       installmentId: null,

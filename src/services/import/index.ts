@@ -8,6 +8,7 @@ import { insertImportedTransactions, getExistingFingerprints } from '@/services/
 import { parseCsv } from '@/utils/csv';
 import { notifyDbChanged } from '@/stores/db.store';
 import { toISODate } from '@/utils/date';
+import { pdfRowsToRecords, type PdfParsedRow } from '@/utils/pdf-statement';
 import {
   OFX_MAPPING,
   ofxRawRecords,
@@ -76,6 +77,33 @@ export interface ImportContext {
 export { captureSourceFor } from './pipeline';
 export { OFX_MAPPING, ofxRawRecords, parseOfx, statementMetaFromOfx };
 export type { OfxStatement, StatementMeta };
+
+/** PDF statements are already parsed into typed rows before the shared pipeline. */
+export const PDF_MAPPING: ImportMapping = {
+  date: 'date',
+  amount: 'amount',
+  merchant: 'merchant',
+  description: 'description',
+  positiveIsIncome: true,
+};
+
+/**
+ * PDF rows → shared preview pipeline. Rows come from `parsePdfStatement`
+ * (debit negative, credit positive), so no column mapping UI is needed — only
+ * the layout confirmation step before this call.
+ */
+export async function previewPdfRows(
+  rows: PdfParsedRow[],
+  context: { accountId: string; defaultCategoryId?: string | null },
+): Promise<ImportPreview> {
+  const records = pdfRowsToRecords(rows) as unknown as RawRecord[];
+  return previewRecords(records, {
+    mapping: PDF_MAPPING,
+    accountId: context.accountId,
+    defaultCategoryId: context.defaultCategoryId,
+    source: 'pdf',
+  });
+}
 
 /**
  * OFX / QFX → shared preview pipeline. Structured files need no column

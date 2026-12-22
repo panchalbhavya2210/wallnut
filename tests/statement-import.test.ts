@@ -145,4 +145,47 @@ describe('statement import staging (Pass 21)', () => {
     expect(captureSourceFor('sms')).toBe('sms');
     expect(captureSourceFor(undefined)).toBe('manual');
   });
+
+  it('writes a review-marked transfer as a real transfer row with its destination once', () => {
+    const rows = toTransactionRows(
+      [
+        {
+          draft: draft({
+            type: 'transfer',
+            amount: 500000,
+            merchant: 'ACME CARD PAYMENT',
+            categoryId: 'cat_food',
+            transferAccountId: 'acc_card',
+          }),
+          fingerprint: 'fp_transfer',
+        },
+      ],
+      { accountId: 'acc_bank', categoryIdByName: new Map(), captureSource: 'pdf', importBatchId: 'imp_1' },
+    );
+    expect(rows[0]).toMatchObject({
+      type: 'transfer',
+      amount: -500000,
+      isTransfer: true,
+      transferAccountId: 'acc_card',
+      categoryId: null,
+      captureSource: 'pdf',
+      importBatchId: 'imp_1',
+    });
+    const rebuilt = stagedDraftToDraftTransaction({
+      sourceRow: 1,
+      date: '2026-10-04',
+      amount: -50000,
+      type: 'transfer',
+      merchant: 'ACME CARD PAYMENT',
+      description: null,
+      reference: null,
+      notes: null,
+      categoryId: null,
+      suggestedCategoryId: null,
+      accountId: null,
+      transferAccountId: 'acc_card',
+    });
+    expect(rebuilt.transferAccountId).toBe('acc_card');
+    expect(rebuilt.type).toBe('transfer');
+  });
 });

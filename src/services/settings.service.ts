@@ -4,6 +4,7 @@ import type { AccentName } from '@/theme/colors';
 import type { CornerStyle } from '@/theme/radius';
 import type { PeriodPreset } from '@/utils/date';
 import type { CurrencyCode } from '@/utils/money';
+import type { PdfStatementTemplate } from '@/utils/pdf-statement';
 
 /**
  * Persistent application settings. One row per settings group, JSON encoded.
@@ -186,6 +187,11 @@ export interface WidgetSettings {
   showAmounts: boolean;
 }
 
+/** Statement import preferences: saved per-bank PDF column layouts. */
+export interface StatementSettings {
+  pdfTemplates: PdfStatementTemplate[];
+}
+
 export interface SettingsGroups {
   general: GeneralSettings;
   appearance: AppearanceSettings;
@@ -199,6 +205,7 @@ export interface SettingsGroups {
   hints: HintsSettings;
   ai: AiSettings;
   widgets: WidgetSettings;
+  statements: StatementSettings;
 }
 
 export const DEFAULT_SETTINGS: SettingsGroups = {
@@ -315,6 +322,9 @@ export const DEFAULT_SETTINGS: SettingsGroups = {
     enabled: true,
     defaultWidget: 'snapshot',
     showAmounts: true,
+  },
+  statements: {
+    pdfTemplates: [],
   },
 };
 

@@ -235,8 +235,8 @@ export default function RulesScreen() {
           </AppText>
           <SegmentedControl
             options={[
-              { value: 'apply', label: 'Apply' },
-              { value: 'suggest', label: 'Suggest' },
+              { value: 'suggest', label: 'Suggest only' },
+              { value: 'apply', label: 'Apply silently' },
             ]}
             value={mode}
             onChange={setMode}
@@ -244,7 +244,7 @@ export default function RulesScreen() {
           <AppText variant="meta" style={{ color: d.color.mutedInk }}>
             {mode === 'suggest'
               ? 'Suggest preselects the category on import and names the rule that suggested it. Nothing is written on its own.'
-              : 'Apply writes the matching action automatically on new, edited and imported transactions.'}
+              : 'Apply silently writes the matching action automatically on new, edited and imported transactions.'}
           </AppText>
         </View>
 
@@ -465,7 +465,7 @@ function RuleRow({
       <View style={{ gap: d.space.tight }}>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
           <StatusLabel
-            label={rule.mode === 'suggest' ? 'Suggest only' : 'Applies automatically'}
+            label={rule.mode === 'suggest' ? 'Suggests only' : 'Applies silently'}
             tone={rule.mode === 'suggest' ? 'primary' : 'positive'}
           />
           <StatusLabel label={`Priority ${index + 1}`} tone="neutral" />

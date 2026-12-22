@@ -11,7 +11,7 @@ import {
 import { listCategories } from '@/services/categories.service';
 import { upsertMerchantAlias } from '@/services/merchant.service';
 import { createRule } from '@/services/rules.service';
-import { insertImportedTransactions } from '@/services/transactions.service';
+import { insertImportedTransactions, type ImportedTransactionSplit } from '@/services/transactions.service';
 import { notifyDbChanged } from '@/stores/db.store';
 import { createId } from '@/utils/id';
 import { transactionFingerprint } from '@/utils/hash';
@@ -69,7 +69,7 @@ function batchSourceFor(source: ImportSourceId): ImportBatch['source'] {
 
 /** The batch enum keeps only the row types a statement can contain. */
 function draftTypeFor(type: DraftTransaction['type']): ImportDraftType {
-  return type === 'income' || type === 'refund' || type === 'adjustment' ? type : 'expense';
+  return type === 'income' || type === 'refund' || type === 'adjustment' || type === 'transfer' ? type : 'expense';
 }
 
 /**
@@ -101,6 +101,8 @@ export async function stageImportPreview(preview: ImportPreview, options: StageI
       description: draft.description,
       rawDescription: draft.description ?? draft.merchant,
       accountId: draft.accountId ?? null,
+      transferAccountId: null,
+      splits: null,
       categoryId: ruleCategory ?? statementCategory,
       categorySource: ruleCategory ? 'rule' : statementCategory ? 'statement' : suggestedCategoryId ? 'suggestion' : null,
       suggestedCategoryId,
@@ -192,13 +194,60 @@ export async function countPendingImportDrafts(): Promise<{ batches: number; dra
 
 /* -------------------------------- Writes ---------------------------------- */
 
+export interface ImportDraftSplit {
+  categoryId: string;
+  /** Unsigned portion of the row amount in minor units. */
+  amount: number;
+  note?: string | null;
+}
+
 export interface ImportDraftPatch {
   date?: string;
   categoryId?: string | null;
   merchant?: string | null;
   notes?: string | null;
   accountId?: string | null;
-  type?: 'expense' | 'income' | 'refund' | 'adjustment';
+  type?: 'expense' | 'income' | 'refund' | 'adjustment' | 'transfer';
+  /** Destination account when the row is marked as a transfer. */
+  transferAccountId?: string | null;
+  /** Split allocations; `null` clears them. Must add up to the row amount. */
+  splits?: ImportDraftSplit[] | null;
+}
+
+/** Parses the persisted split JSON, tolerating old/absent drafts. */
+export function parseDraftSplits(raw: string | null | undefined): ImportDraftSplit[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (entry): entry is ImportDraftSplit =>
+          Boolean(entry) &&
+          typeof entry === 'object' &&
+          typeof (entry as ImportDraftSplit).categoryId === 'string' &&
+          typeof (entry as ImportDraftSplit).amount === 'number',
+      )
+      .map((entry) => ({
+        categoryId: entry.categoryId,
+        amount: Math.round(entry.amount),
+        note: typeof entry.note === 'string' ? entry.note : null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function validateDraftSplits(splits: ImportDraftSplit[], totalAbs: number): void {
+  if (splits.length === 0) return;
+  for (const split of splits) {
+    if (!split.categoryId) throw new Error('Every split needs a category.');
+    if (!Number.isFinite(split.amount) || split.amount <= 0) {
+      throw new Error('Every split needs an amount above zero.');
+    }
+  }
+  const sum = splits.reduce((total, split) => total + Math.round(split.amount), 0);
+  if (sum !== Math.round(totalAbs)) throw new Error('Splits must add up to the row amount.');
 }
 
 /** Local edits to a staged draft. Nothing here touches the ledger. */
@@ -209,17 +258,68 @@ export async function updateImportDraft(draftId: string, patch: ImportDraftPatch
   if (!current) throw new Error('Draft not found.');
   if (current.status !== 'pending') return;
 
+  const batchRows = await db.select().from(importBatches).where(eq(importBatches.id, current.batchId)).limit(1);
+  const batch = batchRows[0];
+
+  const nextType = patch.type ?? current.type;
+  const nextAccountId = patch.accountId === undefined ? current.accountId : patch.accountId;
+  const sourceAccountId = nextAccountId ?? batch?.accountId ?? null;
+  const nextTransferAccountId =
+    nextType === 'transfer'
+      ? patch.transferAccountId === undefined
+        ? current.transferAccountId
+        : patch.transferAccountId
+      : null;
+  if (nextType === 'transfer') {
+    if (!nextTransferAccountId) throw new Error('Choose the other account for this transfer.');
+    if (nextTransferAccountId === sourceAccountId) throw new Error('Choose two different accounts for a transfer.');
+  }
+
+  let nextSplitsRaw = current.splits;
+  if (patch.splits !== undefined) {
+    if (patch.splits === null || patch.splits.length === 0) {
+      nextSplitsRaw = null;
+    } else {
+      if (nextType === 'transfer') throw new Error('Transfers cannot be split.');
+      if (current.amount === null) throw new Error('This row needs an amount before it can be split.');
+      validateDraftSplits(patch.splits, Math.abs(current.amount));
+      nextSplitsRaw = JSON.stringify(
+        patch.splits.map((split) => ({
+          categoryId: split.categoryId,
+          amount: Math.round(split.amount),
+          note: split.note ?? null,
+        })),
+      );
+    }
+  }
+  if (nextType === 'transfer' && nextSplitsRaw) nextSplitsRaw = null;
+
+  const nextCategoryId =
+    nextType === 'transfer'
+      ? null
+      : patch.categoryId === undefined
+        ? current.categoryId
+        : patch.categoryId;
+
   await db
     .update(importDrafts)
     .set({
       date: patch.date ?? current.date,
-      categoryId: patch.categoryId === undefined ? current.categoryId : patch.categoryId,
+      categoryId: nextCategoryId,
       categorySource:
-        patch.categoryId === undefined ? current.categorySource : patch.categoryId ? 'manual' : null,
+        nextType === 'transfer'
+          ? null
+          : patch.categoryId === undefined
+            ? current.categorySource
+            : patch.categoryId
+              ? 'manual'
+              : null,
       merchant: patch.merchant === undefined ? current.merchant : patch.merchant,
       notes: patch.notes === undefined ? current.notes : patch.notes,
-      accountId: patch.accountId === undefined ? current.accountId : patch.accountId,
-      type: patch.type ?? current.type,
+      accountId: nextAccountId,
+      transferAccountId: nextTransferAccountId,
+      splits: nextSplitsRaw,
+      type: nextType,
       updatedAt: Date.now(),
     })
     .where(eq(importDrafts.id, draftId));
@@ -268,10 +368,10 @@ export function parseStatementMeta(raw: string | null | undefined): StatementMet
 }
 
 /** Signed ledger effect of a staged draft, mirroring `toTransactionRows`. */
-function draftSignedAmount(draft: { type: ImportDraft['type']; amount: number | null }): number {
+export function draftSignedAmount(draft: { type: ImportDraft['type']; amount: number | null }): number {
   const amount = draft.amount ?? 0;
   if (draft.type === 'income' || draft.type === 'refund') return Math.abs(amount);
-  if (draft.type === 'adjustment') return amount;
+  if (draft.type === 'adjustment' || draft.type === 'transfer') return amount;
   return -Math.abs(amount);
 }
 
@@ -458,9 +558,28 @@ async function refreshBatch(batchId: string): Promise<void> {
   if (pending === 0) {
     // Retention default: resolved drafts (raw statement text) are deleted.
     await db.delete(importDrafts).where(eq(importDrafts.batchId, batchId));
+    // Account numbers are only needed while reading the statement — drop them
+    // from the committed batch metadata so reconciliation can still run on the
+    // period/balance facts without keeping the full account number around.
+    const batchRows = await db.select().from(importBatches).where(eq(importBatches.id, batchId)).limit(1);
+    const batch = batchRows[0];
+    let scrubbedMeta = batch?.statementMeta ?? null;
+    if (scrubbedMeta) {
+      const meta = parseStatementMeta(scrubbedMeta);
+      if (meta && (meta.accountNumber || meta.bankId)) {
+        scrubbedMeta = JSON.stringify({ ...meta, accountNumber: null, bankId: null });
+      }
+    }
     await db
       .update(importBatches)
-      .set({ status: 'committed', confirmedRows: confirmed, skippedRows: skipped, updatedAt: now, committedAt: now })
+      .set({
+        status: 'committed',
+        confirmedRows: confirmed,
+        skippedRows: skipped,
+        statementMeta: scrubbedMeta,
+        updatedAt: now,
+        committedAt: now,
+      })
       .where(eq(importBatches.id, batchId));
   } else {
     await db
@@ -488,34 +607,63 @@ export async function confirmImportDrafts(draftIds: string[]): Promise<number> {
 
   const transactionRows: Transaction[] = [];
   const links: { draftId: string; transactionId: string }[] = [];
+  const splitsByTransaction: Record<string, ImportedTransactionSplit[]> = {};
   for (const draft of pending) {
     const batch = batchById.get(draft.batchId);
     if (!batch) continue;
+    const sourceAccountId = draft.accountId ?? batch.accountId;
+    if (draft.type === 'transfer') {
+      if (!draft.transferAccountId) throw new Error('Choose the other account for this transfer before saving.');
+      if (draft.transferAccountId === sourceAccountId) {
+        throw new Error('Choose two different accounts for a transfer.');
+      }
+    }
+    const splits = parseDraftSplits(draft.splits);
+    if (splits.length > 0) {
+      if (draft.type === 'transfer') throw new Error('Transfers cannot be split.');
+      validateDraftSplits(splits, Math.abs(draft.amount ?? 0));
+    }
+    // A transfer row stores only the source leg. A debit leaves the draft's
+    // account; a credit (money in) came FROM the picked account INTO it, so
+    // the picked account is the source leg and the draft account is the mirror.
+    let rowAccountId = sourceAccountId;
+    let rowDraft = draftToDraftTransaction(draft);
+    if (draft.type === 'transfer' && draft.transferAccountId) {
+      const incoming = (draft.amount ?? 0) > 0;
+      rowAccountId = incoming ? draft.transferAccountId : sourceAccountId;
+      rowDraft = {
+        ...rowDraft,
+        accountId: rowAccountId,
+        transferAccountId: incoming ? sourceAccountId : draft.transferAccountId,
+        type: 'transfer',
+      };
+    }
     const fingerprint =
       draft.fingerprint ??
       transactionFingerprint({
         date: draft.date!,
         amount: draft.amount!,
         merchant: draft.merchant,
-        accountId: draft.accountId ?? batch.accountId,
+        accountId: rowAccountId,
         reference: draft.reference,
         description: draft.description,
       });
-    const [row] = toTransactionRows([{ draft: draftToDraftTransaction(draft), fingerprint, isReviewed: true }], {
-      accountId: draft.accountId ?? batch.accountId,
+    const [row] = toTransactionRows([{ draft: rowDraft, fingerprint, isReviewed: true }], {
+      accountId: rowAccountId,
       categoryIdByName: new Map(),
       defaultCategoryId: batch.defaultCategoryId,
       captureSource: captureSourceFor(batch.source as ImportSourceId),
       importBatchId: batch.id,
     });
     if (!row) continue;
+    if (splits.length > 0) splitsByTransaction[row.id] = splits;
     transactionRows.push(row);
     links.push({ draftId: draft.id, transactionId: row.id });
   }
 
   if (transactionRows.length === 0) return 0;
 
-  await insertImportedTransactions(transactionRows);
+  await insertImportedTransactions(transactionRows, splitsByTransaction);
 
   const now = Date.now();
   for (const link of links) {
@@ -551,6 +699,62 @@ export async function abandonImportBatch(batchId: string): Promise<void> {
   const db = getDb();
   await db.delete(importDrafts).where(eq(importDrafts.batchId, batchId));
   await db.delete(importBatches).where(eq(importBatches.id, batchId));
+  notifyDbChanged();
+}
+
+/* ---------------------------- Retention controls --------------------------- */
+
+export interface StatementDataSummary {
+  stagedBatches: number;
+  stagedDrafts: number;
+  committedBatches: number;
+}
+
+/** Counts what statement-import data is currently on this device. */
+export async function getStatementDataSummary(): Promise<StatementDataSummary> {
+  const sqlite = getSqlite();
+  const row = await sqlite.getFirstAsync<{
+    staged_batches: number;
+    staged_drafts: number;
+    committed_batches: number;
+  }>(
+    `SELECT
+       (SELECT COUNT(*) FROM import_batches WHERE status = 'staged') AS staged_batches,
+       (SELECT COUNT(*) FROM import_drafts WHERE status = 'pending') AS staged_drafts,
+       (SELECT COUNT(*) FROM import_batches WHERE status = 'committed') AS committed_batches`,
+  );
+  return {
+    stagedBatches: Number(row?.staged_batches ?? 0),
+    stagedDrafts: Number(row?.staged_drafts ?? 0),
+    committedBatches: Number(row?.committed_batches ?? 0),
+  };
+}
+
+/** Deletes every staged batch and draft copy. Nothing in the ledger changes. */
+export async function deleteAllStagedImportData(): Promise<void> {
+  const db = getDb();
+  const stagedBatches = await db.select({ id: importBatches.id }).from(importBatches).where(eq(importBatches.status, 'staged'));
+  const ids = stagedBatches.map((batch) => batch.id);
+  if (ids.length > 0) {
+    await db.delete(importDrafts).where(inArray(importDrafts.batchId, ids));
+  }
+  await db.delete(importBatches).where(eq(importBatches.status, 'staged'));
+  // Defensive: remove any drafts left pointing at a missing batch.
+  await db.delete(importDrafts).where(eq(importDrafts.status, 'pending'));
+  notifyDbChanged();
+}
+
+/**
+ * Deletes all statement import history (staged and completed batches, drafts,
+ * metadata) while keeping the ledger rows that were confirmed. Rows keep their
+ * capture source ("Imported"/"From SMS"…) but lose the link to a deleted batch.
+ */
+export async function purgeImportHistory(): Promise<void> {
+  const db = getDb();
+  const sqlite = getSqlite();
+  await db.delete(importDrafts);
+  await db.delete(importBatches);
+  await sqlite.runAsync('UPDATE transactions SET import_batch_id = NULL WHERE import_batch_id IS NOT NULL');
   notifyDbChanged();
 }
 
