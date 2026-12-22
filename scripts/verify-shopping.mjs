@@ -97,7 +97,7 @@ check('total computed (₹600)', afterItems.includes('600'));
 // 3. Create the transaction from the whole list.
 const openedConvert = await clickText('Create transaction');
 await sleep(600);
-check('convert sheet opened', openedConvert && (await text()).includes('one expense, split per item'));
+check('convert sheet opened', openedConvert && (await text()).includes('One expense, itemised'));
 await clickText('Choose account');
 await sleep(500);
 const accountPicked = await clickText('Kotak Bank');
@@ -107,7 +107,7 @@ await sleep(500);
 const categoryPicked = (await clickText('Food & Dining')) || (await clickText('Groceries'));
 check('category picked', categoryPicked);
 await sleep(300);
-await clickText('Create ·');
+await clickText('Create expense');
 await sleep(1200);
 const afterConvert = await text();
 check('list marked completed', afterConvert.includes('COMPLETED') || afterConvert.includes('Recorded'));

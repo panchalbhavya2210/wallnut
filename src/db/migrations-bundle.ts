@@ -110,6 +110,13 @@ export const migrationJournal = {
       "when": 1797946118532,
       "tag": "0014_talented_inertia",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1797947563418,
+      "tag": "0015_nebulous_glorian",
+      "breakpoints": true
     }
   ]
 } as const;
@@ -146,6 +153,8 @@ export const migrationSql: Record<string, string> = {
   'm0013': "CREATE INDEX `transactions_date_order_idx` ON `transactions` (`date`,`created_at`,`id`);--> statement-breakpoint\nCREATE INDEX `transactions_reviewed_date_idx` ON `transactions` (`is_reviewed`,`date`);",
   // 0014_talented_inertia
   'm0014': "CREATE TABLE `sandbox_scenarios` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`name` text NOT NULL,\n\t`events` text DEFAULT '[]' NOT NULL,\n\t`created_at` integer NOT NULL,\n\t`updated_at` integer NOT NULL\n);\n",
+  // 0015_nebulous_glorian
+  'm0015': "CREATE TABLE `price_observations` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`item_key` text NOT NULL,\n\t`item_name` text NOT NULL,\n\t`unit_price` integer NOT NULL,\n\t`quantity` integer DEFAULT 1 NOT NULL,\n\t`category_id` text,\n\t`date` text NOT NULL,\n\t`source` text DEFAULT 'shopping_list' NOT NULL,\n\t`created_at` integer NOT NULL\n);\n--> statement-breakpoint\nCREATE INDEX `price_observations_item_date_idx` ON `price_observations` (`item_key`,`date`);",
 };
 
 export default { journal: migrationJournal, migrations: migrationSql };
