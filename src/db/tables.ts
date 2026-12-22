@@ -33,6 +33,7 @@ export const USER_DATA_TABLES = [
   'transaction_attachments',
   'installments',
   'saved_reports',
+  'sandbox_scenarios',
   'shopping_lists',
   'shopping_list_items',
   'import_batches',

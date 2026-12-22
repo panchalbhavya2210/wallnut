@@ -2,20 +2,36 @@ import { listAccounts } from '@/services/accounts.service';
 import { getBudgetProgressList } from '@/services/budgets.service';
 import { getGoalsProgress } from '@/services/goals.service';
 import { getUpcoming } from '@/services/recurring.service';
+import { useSettingsStore } from '@/stores/settings.store';
 import { differenceInCalendarDays, getPeriodRange, toISODate } from '@/utils/date';
+import {
+  computeSafeToSpendMath,
+  confirmedIncomeBeforeHorizon,
+  creditCardObligationsDue,
+  pickPrimaryIncomeSchedule,
+  type IncomeScheduleLike,
+} from '@/utils/safe-to-spend';
 
 /**
- * Safe to spend — the flagship number.
+ * Safe to spend — the flagship number (v2).
  *
- * available cash − upcoming bills (until the next income lands) − planned goal
- * savings − what the remaining budgets intend to spend, divided by the days
- * until that next income. Every input comes from the financial engine, so the
- * breakdown the UI shows always adds up to the headline figure.
+ * available cash + confirmed expected income before next payday − emergency
+ * reserve − upcoming bills (until payday) − credit-card payments due in that
+ * window − planned goal savings − what remaining budgets intend to spend,
+ * divided by the days until that horizon. Every input comes from the financial
+ * engine and is returned in the breakdown, so the rows the UI shows always add
+ * up to the headline figure.
  */
 
 export interface SafeToSpendBreakdown {
   available: number;
+  /** Auto-post income landing before the horizon (not manual-confirm income). */
+  expectedIncome: number;
+  /** Protected buffer excluded from spending (Settings → Finance). */
+  emergencyReserve: number;
   upcomingBills: number;
+  /** Credit-card balances due on or before the horizon. */
+  creditCardObligations: number;
   plannedSavings: number;
   budgetCommitments: number;
   safe: number;
@@ -25,7 +41,7 @@ export interface SafeToSpendBreakdown {
   nextIncomeLabel: string | null;
 }
 
-export async function getSafeToSpend(monthStartDay = 1): Promise<SafeToSpendBreakdown> {
+export async function getSafeToSpend(monthStartDay = 1, emergencyReserve?: number): Promise<SafeToSpendBreakdown> {
   const [accounts, budgets, upcoming, goals] = await Promise.all([
     listAccounts(),
     getBudgetProgressList(),
@@ -35,39 +51,93 @@ export async function getSafeToSpend(monthStartDay = 1): Promise<SafeToSpendBrea
 
   const today = new Date();
   const todayISO = toISODate(today);
+  const reserve = Math.max(
+    0,
+    Math.round(emergencyReserve ?? useSettingsStore.getState().finance.emergencyReserve ?? 0),
+  );
 
   const available = accounts
-    .filter((account) => account.includeInTotalBalance && (account.type === 'bank' || account.type === 'cash' || account.type === 'savings' || account.type === 'wallet'))
+    .filter(
+      (account) =>
+        account.includeInTotalBalance &&
+        (account.type === 'bank' || account.type === 'cash' || account.type === 'savings' || account.type === 'wallet'),
+    )
     .reduce((sum, account) => sum + account.currentBalance, 0);
 
-  const incomeItems = upcoming
+  const incomeEntries = upcoming
     .filter((entry) => entry.recurring.type === 'income')
-    .sort((a, b) => a.nextDate.getTime() - b.nextDate.getTime());
-  const nextIncome = incomeItems[0] ?? null;
+    .map((entry) => ({
+      entry,
+      schedule: {
+        id: entry.recurring.id,
+        merchant: entry.recurring.merchant,
+        amount: entry.recurring.amount,
+        frequency: entry.recurring.frequency,
+        interval: entry.recurring.interval,
+        nextDate: toISODate(entry.nextDate),
+        autoPost: entry.recurring.autoPost,
+        isPaused: entry.recurring.isPaused,
+        isActive: entry.recurring.isActive,
+      } satisfies IncomeScheduleLike,
+    }));
+  const incomeSchedules = incomeEntries.map((item) => item.schedule);
+  const primarySchedule = pickPrimaryIncomeSchedule(incomeSchedules, todayISO);
+  const primaryEntry = primarySchedule
+    ? (incomeEntries.find((item) => item.schedule.id === primarySchedule.id)?.entry ?? null)
+    : null;
+
   const fallbackEnd = getPeriodRange('thisMonth', { monthStartDay }).end;
-  const horizonISO = nextIncome && toISODate(nextIncome.nextDate) >= todayISO ? toISODate(nextIncome.nextDate) : toISODate(fallbackEnd);
-  const horizon = nextIncome && horizonISO === toISODate(nextIncome.nextDate) ? nextIncome.nextDate : fallbackEnd;
+  const horizon = primaryEntry ? primaryEntry.nextDate : fallbackEnd;
+  const horizonISO = toISODate(horizon);
+
+  const expectedIncome = confirmedIncomeBeforeHorizon(
+    incomeSchedules,
+    primaryEntry ? primaryEntry.recurring.id : null,
+    todayISO,
+    horizonISO,
+  );
 
   const upcomingBills = upcoming
     .filter((entry) => entry.recurring.type !== 'income' && toISODate(entry.nextDate) <= horizonISO)
     .reduce((sum, entry) => sum + entry.recurring.amount, 0);
 
+  const creditCardObligations = creditCardObligationsDue(
+    accounts.map((account) => ({
+      type: account.type,
+      currentBalance: account.currentBalance,
+      paymentDueDay: account.paymentDueDay ?? null,
+    })),
+    todayISO,
+    horizonISO,
+  );
+
   const plannedSavings = goals.reduce((sum, goal) => sum + (goal.requiredMonthly ?? 0), 0);
   const budgetCommitments = budgets.reduce((sum, budget) => sum + Math.max(0, budget.remaining), 0);
 
-  const safe = Math.max(0, available - upcomingBills - plannedSavings - budgetCommitments);
   const days = Math.max(1, differenceInCalendarDays(horizon, today) + 1);
-  const perDay = Math.round(safe / days);
+  const { safe, perDay } = computeSafeToSpendMath({
+    available,
+    expectedIncome,
+    emergencyReserve: reserve,
+    upcomingBills,
+    creditCardObligations,
+    plannedSavings,
+    budgetCommitments,
+    days,
+  });
 
   return {
     available,
+    expectedIncome,
+    emergencyReserve: reserve,
     upcomingBills,
+    creditCardObligations,
     plannedSavings,
     budgetCommitments,
     safe,
     perDay,
     days,
-    nextIncomeDate: nextIncome ? toISODate(nextIncome.nextDate) : null,
-    nextIncomeLabel: nextIncome ? nextIncome.recurring.merchant : null,
+    nextIncomeDate: primaryEntry ? toISODate(primaryEntry.nextDate) : null,
+    nextIncomeLabel: primaryEntry ? primaryEntry.recurring.merchant : null,
   };
 }

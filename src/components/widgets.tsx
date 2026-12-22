@@ -319,8 +319,13 @@ const SafeToSpendWidget: React.FC<WidgetProps> = ({ config, onNavigate, focal })
   const d = theme.design;
   const money = useMoney();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
+  const emergencyReserve = useSettingsStore((state) => state.finance.emergencyReserve);
   const scopedAccountId = config.accountIds?.[0] ?? null;
-  const { data, loading } = useQuery(() => getSafeToSpend(monthStartDay), [monthStartDay], { cacheKey: 'widget.safeToSpend', name: 'widget.safeToSpend' });
+  const { data, loading } = useQuery(
+    () => getSafeToSpend(monthStartDay, emergencyReserve),
+    [monthStartDay, emergencyReserve],
+    { cacheKey: 'widget.safeToSpend', name: 'widget.safeToSpend' },
+  );
   const [calcOpen, setCalcOpen] = React.useState(false);
   if (loading || !data) {
     return (
@@ -334,12 +339,16 @@ const SafeToSpendWidget: React.FC<WidgetProps> = ({ config, onNavigate, focal })
     data.nextIncomeDate && data.nextIncomeLabel
       ? `Until ${data.nextIncomeLabel} · ${formatDayMonth(new Date(data.nextIncomeDate))}`
       : `For the next ${data.days} days`;
-  const rows = [
-    { label: 'Available cash', amount: data.available, negative: false },
-    { label: 'Upcoming bills', amount: data.upcomingBills, negative: true },
-    { label: 'Planned savings', amount: data.plannedSavings, negative: true },
-    { label: 'Budget commitments', amount: data.budgetCommitments, negative: true },
-  ].filter((row) => row.amount > 0 || !row.negative);
+  const allRows: { label: string; amount: number; kind: 'balance' | 'add' | 'deduct' }[] = [
+    { label: 'Available cash', amount: data.available, kind: 'balance' },
+    { label: 'Confirmed expected income', amount: data.expectedIncome, kind: 'add' },
+    { label: 'Emergency reserve', amount: data.emergencyReserve, kind: 'deduct' },
+    { label: 'Upcoming bills', amount: data.upcomingBills, kind: 'deduct' },
+    { label: 'Credit-card payments due', amount: data.creditCardObligations, kind: 'deduct' },
+    { label: 'Planned savings', amount: data.plannedSavings, kind: 'deduct' },
+    { label: 'Budget commitments', amount: data.budgetCommitments, kind: 'deduct' },
+  ];
+  const rows = allRows.filter((row) => row.kind === 'balance' || row.amount > 0);
 
   const calculationSheet = (
     <BottomSheet visible={calcOpen} onClose={() => setCalcOpen(false)} title="Safe to spend calculation">
@@ -369,10 +378,10 @@ const SafeToSpendWidget: React.FC<WidgetProps> = ({ config, onNavigate, focal })
                 {row.label}
               </AppText>
               <MoneyText
-                amount={row.negative ? -Math.abs(row.amount) : row.amount}
+                amount={row.kind === 'deduct' ? -Math.abs(row.amount) : row.amount}
                 variant="money"
                 tone="neutral"
-                showSign={row.negative}
+                showSign={row.kind !== 'balance'}
               />
             </Row>
           ))}
@@ -416,7 +425,7 @@ const SafeToSpendWidget: React.FC<WidgetProps> = ({ config, onNavigate, focal })
               </AppText>
               {data.safe <= 0 ? (
                 <AppText variant="meta" style={{ color: d.color.onFocal }}>
-                  Upcoming commitments cover your available cash for this period.
+                  Emergency reserve and commitments cover your available cash for this period.
                 </AppText>
               ) : null}
             </View>

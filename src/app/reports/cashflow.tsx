@@ -28,6 +28,7 @@ export default function CashFlowReportScreen() {
   const layout = useDesignLayout();
   const money = useMoney();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
+  const emergencyReserve = useSettingsStore((state) => state.finance.emergencyReserve);
   const [period, setPeriod] = useState<PeriodPreset>('thisMonth');
 
   const range = useMemo(() => getPeriodRange(period, { monthStartDay }), [period, monthStartDay]);
@@ -37,7 +38,10 @@ export default function CashFlowReportScreen() {
     return { report, categories };
   }, [range.start.getTime(), range.end.getTime()]);
 
-  const forecastQuery = useQuery(() => getForecast(monthStartDay), [monthStartDay]);
+  const forecastQuery = useQuery(
+    () => getForecast(monthStartDay, emergencyReserve),
+    [monthStartDay, emergencyReserve],
+  );
 
   const report = query.data?.report;
   const forecast = forecastQuery.data;

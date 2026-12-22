@@ -4,20 +4,81 @@ import { View } from 'react-native';
 import { useDesignLayout } from '@/hooks/useDesignLayout';
 import { useTheme } from '@/theme/theme';
 import { hexToRgba } from '@/theme/design';
-import { KeyValueRow, ListGroup, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
-import { MetricPanel, Section } from '@/components/ui/primitives';
+import { KeyValueRow, ListGroup, Row, ScrollScreen, ScreenHeader } from '@/components/ui/layout';
+import { MetricPanel, Section, StatusLabel, type StatusTone } from '@/components/ui/primitives';
 import { AppText, MoneyText } from '@/components/ui/text';
 import { ProgressBar } from '@/components/ui/controls';
 import { ErrorBlock, InfoBanner, LoadingBlock } from '@/components/ui/feedback';
+import { PRIVACY_MASK, useMoney, type MoneyFormat } from '@/hooks/useMoney';
 import { useQuery } from '@/hooks/useQuery';
-import { useMoney } from '@/hooks/useMoney';
 import { useSettingsStore } from '@/stores/settings.store';
-import { getFinancialHealth } from '@/services/reports.service';
+import { getFinancialHealth, type FinancialHealth } from '@/services/reports.service';
+import type {
+  HealthBand,
+  HealthComponentKey,
+  HealthComponentScore,
+  HealthComponentStatus,
+} from '@/utils/health-score';
 
 /**
- * Financial health — Analysis template with transparent descriptive metrics
- * only. No scores, no advice, no predictions dressed up as certainty.
+ * Financial health — Analysis template (DESIGN.md §06/§08) with a transparent
+ * deterministic score: five visible component scores, each with its weight,
+ * plain-language rule and the metrics behind it, followed by the descriptive
+ * six-month figures. No AI, no advice, no hidden weighting; Privacy Mode masks
+ * the score, bands and bars because they are amount-derived.
  */
+
+const COMPONENT_LABELS: Record<HealthComponentKey, string> = {
+  savings: 'Savings',
+  reserve: 'Emergency reserve',
+  budgets: 'Budget adherence',
+  debt: 'Debt load',
+  commitments: 'Recurring commitments',
+};
+
+const STATUS_LABELS: Record<HealthComponentStatus, string> = {
+  strong: 'Strong',
+  steady: 'Steady',
+  needs_attention: 'Needs attention',
+  no_data: 'Not enough data',
+};
+
+const STATUS_TONES: Record<HealthComponentStatus, StatusTone> = {
+  strong: 'positive',
+  steady: 'primary',
+  needs_attention: 'warning',
+  no_data: 'neutral',
+};
+
+const BAND_LABELS: Record<HealthBand, string> = {
+  strong: 'Strong',
+  steady: 'Steady',
+  mixed: 'Mixed',
+  needs_attention: 'Needs attention',
+};
+
+function componentDetail(key: HealthComponentKey, health: FinancialHealth, money: MoneyFormat): string {
+  switch (key) {
+    case 'savings':
+      return money.hidden
+        ? 'Share of income kept over the last six months.'
+        : `Share of income kept over the last six months · ${money.percent(health.savingsRate, 0)}.`;
+    case 'reserve':
+      return money.hidden
+        ? 'Months of spending covered by liquid balances.'
+        : `${health.emergencyReserveMonths.toFixed(1)} months of spending covered by liquid balances.`;
+    case 'budgets':
+      return health.budgetsTotalCount === 0
+        ? 'Add budgets to include this component.'
+        : `${health.budgetsWithinCount} of ${health.budgetsTotalCount} budgets within their limit last period. Each percent over the limit costs one point.`;
+    case 'debt':
+      return 'Money you owe against a year of income. 0 at half a year’s income or more.';
+    case 'commitments':
+    default:
+      return 'Recurring bills against monthly income. 0 at half your income or more.';
+  }
+}
+
 export default function FinancialHealthScreen() {
   const theme = useTheme();
   const d = theme.design;
@@ -36,7 +97,7 @@ export default function FinancialHealthScreen() {
 
   return (
     <ScrollScreen>
-      <ScreenHeader title="Financial health" subtitle="Six-month view of the numbers that matter" />
+      <ScreenHeader title="Financial health" subtitle="Score and six-month view" />
 
       {query.error && !health ? (
         <ErrorBlock message={query.error.message} onRetry={query.refresh} />
@@ -46,24 +107,65 @@ export default function FinancialHealthScreen() {
         <View style={{ gap: layout.sectionGap }}>
           <MetricPanel
             variant="focal"
-            label="Savings rate"
-            value={money.percent(health.savingsRate, 0)}
-            qualifier="Share of income kept over the last six months."
+            label="Financial health"
+            value={
+              <Row gap="xs" align="baseline">
+                <AppText variant="display" style={{ color: d.color.onFocal }}>
+                  {money.hidden ? PRIVACY_MASK : health.score === null ? '—' : String(health.score)}
+                </AppText>
+                {!money.hidden && health.score !== null ? (
+                  <AppText variant="body" style={{ color: d.color.onFocal }}>
+                    / 100
+                  </AppText>
+                ) : null}
+              </Row>
+            }
+            qualifier={
+              money.hidden
+                ? 'Hidden while privacy mode is on.'
+                : health.scoreBand
+                  ? `Weighted score · ${BAND_LABELS[health.scoreBand]}`
+                  : 'Not enough data to score yet.'
+            }
             supporting={
               money.hidden ? (
                 <AppText variant="body" style={{ color: d.color.onFocal }}>
-                  Amounts hidden while privacy mode is on.
+                  Scores and derived figures are masked while privacy mode is on.
+                </AppText>
+              ) : health.score === null ? (
+                <AppText variant="body" style={{ color: d.color.onFocal }}>
+                  Add income, budgets or balances to see components.
                 </AppText>
               ) : (
-                <ProgressBar
-                  progress={Math.max(0, Math.min(100, health.savingsRate))}
-                  height={d.size.progressTrack}
-                  color={d.color.primary}
-                  trackColor={hexToRgba(d.color.onFocal, 0.16)}
-                />
+                <View style={{ gap: d.space.tight }}>
+                  <ProgressBar
+                    progress={Math.max(0, Math.min(100, health.score))}
+                    height={d.size.progressTrack}
+                    color={d.color.primary}
+                    trackColor={hexToRgba(d.color.onFocal, 0.16)}
+                  />
+                  <AppText variant="meta" style={{ color: d.color.onFocal }}>
+                    Transparent weighted average of the components below.
+                  </AppText>
+                </View>
               )
             }
+            testID="financial-health-score"
           />
+
+          <Section title="Score components">
+            <View style={{ gap: d.space.related }}>
+              <ListGroup>
+                {health.scoreComponents.map((component) => (
+                  <HealthComponentRow key={component.key} component={component} health={health} money={money} />
+                ))}
+              </ListGroup>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Weights: savings 25 · reserve 20 · budgets 15 · debt 20 · commitments 20. Missing components are
+                skipped and their weight is shared across the rest.
+              </AppText>
+            </View>
+          </Section>
 
           <Section title="Reserves and commitments">
             <View style={{ gap: d.space.related }}>
@@ -72,7 +174,7 @@ export default function FinancialHealthScreen() {
                   label="Emergency reserve"
                   value={
                     <AppText variant="money" style={{ color: d.color.ink }}>
-                      {`${health.emergencyReserveMonths.toFixed(1)} months`}
+                      {money.hidden ? PRIVACY_MASK : `${health.emergencyReserveMonths.toFixed(1)} months`}
                     </AppText>
                   }
                 />
@@ -146,7 +248,7 @@ export default function FinancialHealthScreen() {
           <Section title="Budgets and goals">
             <ListGroup>
               <KeyValueRow
-                label="Budget adherence"
+                label="Average budget used"
                 value={
                   <AppText variant="money" style={{ color: d.color.ink }}>
                     {health.budgetAdherencePercent === null ? 'No budgets' : money.percent(health.budgetAdherencePercent, 0)}
@@ -172,9 +274,68 @@ export default function FinancialHealthScreen() {
             </ListGroup>
           </Section>
 
-          <InfoBanner message="These are descriptions of your own data, not advice. Wallnut has no opinion about how you should spend — it just makes the numbers legible." />
+          <InfoBanner message="The score is a transparent weighted average of the five components above, calculated on this device from your own numbers. It describes your data — it is not advice." />
         </View>
       )}
     </ScrollScreen>
+  );
+}
+
+/* ----------------------------- Component row ----------------------------- */
+
+function HealthComponentRow({
+  component,
+  health,
+  money,
+}: {
+  component: HealthComponentScore;
+  health: FinancialHealth;
+  money: MoneyFormat;
+}) {
+  const d = useTheme().design;
+  const score = component.score;
+  const showScore = score !== null && !money.hidden;
+
+  return (
+    <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+      <Row justify="space-between" align="baseline" gap="md">
+        <AppText variant="row" style={{ color: d.color.ink, flex: 1 }}>
+          {COMPONENT_LABELS[component.key]}
+        </AppText>
+        {score !== null ? (
+          <Row gap="xs" align="baseline">
+            <AppText variant="money" style={{ color: d.color.ink }}>
+              {money.hidden ? PRIVACY_MASK : String(score)}
+            </AppText>
+            {!money.hidden ? (
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                /100
+              </AppText>
+            ) : null}
+          </Row>
+        ) : (
+          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+            No data
+          </AppText>
+        )}
+      </Row>
+      {showScore ? (
+        <ProgressBar
+          progress={Math.max(0, Math.min(100, score ?? 0))}
+          height={d.size.progressTrack}
+          color={d.color.primary}
+          trackColor={d.color.mutedSurface}
+        />
+      ) : null}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.space.related }}>
+        {!money.hidden ? <StatusLabel label={STATUS_LABELS[component.status]} tone={STATUS_TONES[component.status]} /> : null}
+        <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+          Weight {component.weight}%
+        </AppText>
+      </View>
+      <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+        {componentDetail(component.key, health, money)}
+      </AppText>
+    </View>
   );
 }

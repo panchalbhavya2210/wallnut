@@ -25,7 +25,18 @@ export const INBOX_PRIORITY_LABELS: Record<InboxPriority, string> = {
   info: 'Information',
 };
 
-export type InboxKind = 'transaction' | 'recurring_candidate' | 'upcoming' | 'goal_complete' | 'shared_balance' | 'import_review';
+export type InboxKind =
+  | 'transaction'
+  | 'recurring_candidate'
+  | 'subscription_price_increase'
+  | 'subscription_duplicate'
+  | 'subscription_lapsed'
+  | 'upcoming'
+  | 'spend_anomaly'
+  | 'paycheck_detected'
+  | 'goal_complete'
+  | 'shared_balance'
+  | 'import_review';
 
 export type InboxActionKind =
   | 'open_transaction'

@@ -99,8 +99,10 @@ export default function ReportsScreen() {
             title="Financial health"
             subtitle={
               data
-                ? `${data.health.emergencyReserveMonths.toFixed(1)} months of reserve · ${money.format(data.health.monthlyRecurringCommitments)}/month committed — reserves, debt and adherence.`
-                : 'Reserves, commitments and budget adherence over six months.'
+                ? money.hidden
+                  ? 'Transparent score and six-month view.'
+                  : `${data.health.score !== null ? `${data.health.score}/100 score · ` : ''}${data.health.emergencyReserveMonths.toFixed(1)} months of reserve · ${money.format(data.health.monthlyRecurringCommitments)}/month committed.`
+                : 'Score, reserves, commitments and budget adherence over six months.'
             }
             onPress={() => router.push('/reports/health')}
           />

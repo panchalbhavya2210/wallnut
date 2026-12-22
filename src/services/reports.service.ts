@@ -11,6 +11,7 @@ import { listRecurring, getUpcoming, monthlyEquivalent } from '@/services/recurr
 import { getSharedBalances, listSharedExpenses } from '@/services/shared.service';
 import { getCategoryBreakdown, getPeriodSummary, getTopMerchants } from '@/services/analytics.service';
 import { notifyDbChanged } from '@/stores/db.store';
+import { useSettingsStore } from '@/stores/settings.store';
 import {
   addDays,
   daysInRange,
@@ -22,6 +23,14 @@ import {
   toISODate,
   type DateRange,
 } from '@/utils/date';
+import {
+  buildForecastTimeline,
+  type ForecastEvent,
+  type ForecastLineKind,
+  type ForecastTimelinePoint,
+  type ForecastWarning,
+} from '@/utils/forecast';
+import { buildHealthScore, type HealthBand, type HealthComponentScore } from '@/utils/health-score';
 import { createId } from '@/utils/id';
 import { percentageChange } from '@/utils/money';
 
@@ -140,6 +149,8 @@ export interface ForecastLine {
   label: string;
   amount: number; // signed
   detail?: string;
+  /** Scheduled lines are dated commitments; estimated lines come from pace. */
+  kind: ForecastLineKind;
 }
 
 export interface Forecast {
@@ -150,19 +161,30 @@ export interface Forecast {
   daysRemaining: number;
   /** Which transactions the projection is based on — always shown to the user. */
   basis: string[];
+  /** Day-by-day projected spendable balance from today to the cycle end. */
+  timeline: ForecastTimelinePoint[];
+  lowestPoint: ForecastTimelinePoint | null;
+  /** Calm deterministic warnings: projected shortfall or dip below emergency reserve. */
+  warnings: ForecastWarning[];
 }
 
 /**
  * Deterministic month-end projection. Uses real balances plus scheduled
  * outflows (recurring, confirm-first planned payments, installments, debts due,
- * credit-card due dates). Never presented as actual money.
+ * credit-card due dates) and pace-based variable spending, then builds a
+ * day-by-day timeline with shortfall/reserve warnings. Never presented as
+ * actual money.
  */
-export async function getForecast(monthStartDay = 1): Promise<Forecast> {
+export async function getForecast(monthStartDay = 1, emergencyReserve?: number): Promise<Forecast> {
   const now = new Date();
   const todayISO = toISODate(now);
   const monthEnd = endOfCycle(now, monthStartDay);
   const monthEndISO = toISODate(monthEnd);
   const daysRemaining = Math.max(0, daysInRange({ start: now, end: monthEnd, label: 'Remaining' }) - 1);
+  const reserve = Math.max(
+    0,
+    Math.round(emergencyReserve ?? useSettingsStore.getState().finance.emergencyReserve ?? 0),
+  );
 
   const accounts = await listAccounts();
   const startingBalance = accounts
@@ -171,6 +193,7 @@ export async function getForecast(monthStartDay = 1): Promise<Forecast> {
 
   const lines: ForecastLine[] = [];
   const basis: string[] = [];
+  const events: ForecastEvent[] = [];
 
   // Recurring (auto-post) and planned (confirm-first) items due before month end.
   const recurring = await listRecurring(false);
@@ -179,26 +202,47 @@ export async function getForecast(monthStartDay = 1): Promise<Forecast> {
   let plannedPayments = 0;
   for (const item of recurring) {
     if (item.nextDate > monthEndISO) continue;
-    if (item.type === 'income') expectedIncome += item.amount;
-    else if (item.type === 'expense') {
+    if (item.type === 'income') {
+      expectedIncome += item.amount;
+      events.push({ date: item.nextDate, amount: item.amount, label: item.merchant });
+    } else if (item.type === 'expense') {
       if (item.autoPost) expectedRecurring += item.amount;
       else plannedPayments += item.amount;
+      events.push({ date: item.nextDate, amount: -item.amount, label: item.merchant });
     } else if (item.type === 'transfer' && item.autoPost) {
       // Transfers to investment accounts reduce spendable cash.
       const destination = accounts.find((account) => account.id === item.transferAccountId);
-      if (destination && isInvestment(destination.type)) expectedRecurring += item.amount;
+      if (destination && isInvestment(destination.type)) {
+        expectedRecurring += item.amount;
+        events.push({ date: item.nextDate, amount: -item.amount, label: item.merchant });
+      }
     }
   }
   if (expectedIncome > 0) {
-    lines.push({ label: 'Expected income', amount: expectedIncome, detail: 'Recurring credits due this month' });
+    lines.push({
+      label: 'Expected income',
+      amount: expectedIncome,
+      detail: 'Recurring credits due this month',
+      kind: 'scheduled',
+    });
     basis.push('recurring income');
   }
   if (expectedRecurring > 0) {
-    lines.push({ label: 'Recurring expenses', amount: -expectedRecurring, detail: 'Subscriptions, rent, SIPs' });
+    lines.push({
+      label: 'Recurring expenses',
+      amount: -expectedRecurring,
+      detail: 'Subscriptions, rent, SIPs',
+      kind: 'scheduled',
+    });
     basis.push('recurring expenses');
   }
   if (plannedPayments > 0) {
-    lines.push({ label: 'Planned payments', amount: -plannedPayments, detail: 'Awaiting your confirmation' });
+    lines.push({
+      label: 'Planned payments',
+      amount: -plannedPayments,
+      detail: 'Awaiting your confirmation',
+      kind: 'scheduled',
+    });
     basis.push('planned payments');
   }
 
@@ -206,36 +250,63 @@ export async function getForecast(monthStartDay = 1): Promise<Forecast> {
   const plans = await listInstallmentProgress();
   let installmentDue = 0;
   for (const plan of plans) {
-    if (plan.nextDate && plan.nextDate <= monthEndISO) installmentDue += plan.nextAmount;
+    if (plan.nextDate && plan.nextDate <= monthEndISO) {
+      installmentDue += plan.nextAmount;
+      events.push({ date: plan.nextDate, amount: -plan.nextAmount, label: 'Installment' });
+    }
   }
   if (installmentDue > 0) {
-    lines.push({ label: 'Installments', amount: -installmentDue, detail: 'Linked installment plans' });
+    lines.push({
+      label: 'Installments',
+      amount: -installmentDue,
+      detail: 'Linked installment plans',
+      kind: 'scheduled',
+    });
     basis.push('installments');
   }
 
   // Debts due this month.
   const soon = await debtsDueSoon(31);
-  const debtDue = soon
-    .filter((debt) => debt.dueDate && debt.dueDate <= monthEndISO && debt.direction === 'borrowed')
-    .reduce((sum, debt) => sum + debt.remaining, 0);
+  const dueDebts = soon.filter((debt) => debt.dueDate && debt.dueDate <= monthEndISO && debt.direction === 'borrowed');
+  const debtDue = dueDebts.reduce((sum, debt) => sum + debt.remaining, 0);
+  for (const debt of dueDebts) {
+    if (debt.dueDate) events.push({ date: debt.dueDate, amount: -debt.remaining, label: 'Debt repayment' });
+  }
   if (debtDue > 0) {
-    lines.push({ label: 'Debt repayments due', amount: -debtDue, detail: 'Money you owe, due this month' });
+    lines.push({
+      label: 'Debt repayments due',
+      amount: -debtDue,
+      detail: 'Money you owe, due this month',
+      kind: 'scheduled',
+    });
     basis.push('debts due');
   }
 
   // Credit-card / loan / mortgage outstanding with a due date before month end
   // (informational: payments move cash and settle liability — cash leaves the pool).
   let cardDue = 0;
+  const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
   for (const account of accounts) {
     if (!isCreditLike(account.type) || account.currentBalance >= 0) continue;
     if (!account.paymentDueDay) continue;
-    const dueThisMonth = new Date(now.getFullYear(), now.getMonth(), Math.min(account.paymentDueDay, 28));
-    if (toISODate(dueThisMonth) >= todayISO && toISODate(dueThisMonth) <= monthEndISO) {
+    const dueThisMonth = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      Math.min(account.paymentDueDay, lastDayOfMonth),
+    );
+    const dueISO = toISODate(dueThisMonth);
+    if (dueISO >= todayISO && dueISO <= monthEndISO) {
       cardDue += -account.currentBalance;
+      events.push({ date: dueISO, amount: account.currentBalance, label: account.name });
     }
   }
   if (cardDue > 0) {
-    lines.push({ label: 'Credit card payments', amount: -cardDue, detail: 'Due before month end' });
+    lines.push({
+      label: 'Credit card payments',
+      amount: -cardDue,
+      detail: 'Due before month end',
+      kind: 'scheduled',
+    });
     basis.push('card due dates');
   }
 
@@ -249,11 +320,28 @@ export async function getForecast(monthStartDay = 1): Promise<Forecast> {
   });
   const expectedSpending = Math.max(0, pace.projectedTotal - pace.currentTotal - expectedRecurring - plannedPayments);
   if (expectedSpending > 0) {
-    lines.push({ label: 'Expected spending', amount: -expectedSpending, detail: 'At your current pace — an estimate' });
+    lines.push({
+      label: 'Expected spending',
+      amount: -expectedSpending,
+      detail: 'At your current pace — an estimate',
+      kind: 'estimated',
+    });
     basis.push('spending pace');
   }
 
-  const projectedEndBalance = startingBalance + lines.reduce((sum, line) => sum + line.amount, 0);
+  const { timeline, lowest, warnings } = buildForecastTimeline({
+    asOf: todayISO,
+    monthEnd: monthEndISO,
+    startingBalance,
+    events,
+    estimatedTotal: expectedSpending,
+    emergencyReserve: reserve,
+  });
+  const projectedEndBalance =
+    timeline.length > 0
+      ? timeline[timeline.length - 1]!.balance
+      : startingBalance + lines.reduce((sum, line) => sum + line.amount, 0);
+
   return {
     asOf: todayISO,
     startingBalance,
@@ -261,6 +349,9 @@ export async function getForecast(monthStartDay = 1): Promise<Forecast> {
     projectedEndBalance,
     daysRemaining,
     basis,
+    timeline,
+    lowestPoint: lowest,
+    warnings,
   };
 }
 
@@ -338,6 +429,14 @@ export async function getMonthlyReview(monthStartDay = 1): Promise<MonthlyReview
 /* ---------------------------- Financial health ------------------------------ */
 
 export interface FinancialHealth {
+  /** Transparent weighted score 0–100 from the components (null when nothing can be scored). */
+  score: number | null;
+  scoreBand: HealthBand | null;
+  scoreComponents: HealthComponentScore[];
+  /** Average monthly income over the six-month window (minor units). */
+  monthlyIncome: number;
+  budgetsWithinCount: number;
+  budgetsTotalCount: number;
   savingsRate: number;
   emergencyReserveMonths: number;
   monthlyRecurringCommitments: number;
@@ -354,7 +453,9 @@ export interface FinancialHealth {
 }
 
 /**
- * Descriptive financial health metrics only — no advice, no scoring models.
+ * Financial health: transparent deterministic component scores (pure rubric in
+ * `utils/health-score.ts`) plus the descriptive six-month metrics. No advice,
+ * no AI, no hidden weighting — the screen states every rule in words.
  */
 export async function getFinancialHealth(monthStartDay = 1): Promise<FinancialHealth> {
   const now = new Date();
@@ -363,6 +464,7 @@ export async function getFinancialHealth(monthStartDay = 1): Promise<FinancialHe
   const sixMonth = await getPeriodSummary({ range });
   const months = 6;
   const avgMonthlyExpenses = sixMonth.totals.netExpense / months;
+  const monthlyIncome = sixMonth.totals.income / months;
 
   const recurring = await listRecurring(false);
   let monthlyCommitments = 0;
@@ -376,6 +478,7 @@ export async function getFinancialHealth(monthStartDay = 1): Promise<FinancialHe
 
   const budgets = await getBudgetProgressList();
   const over = budgets.filter((budget) => budget.percent > 100);
+  const within = budgets.filter((budget) => budget.percent <= 100);
   const adherence =
     budgets.length > 0
       ? budgets.reduce((sum, budget) => sum + Math.min(100, budget.percent), 0) / budgets.length
@@ -397,9 +500,25 @@ export async function getFinancialHealth(monthStartDay = 1): Promise<FinancialHe
     module.getNetWorthChanges(monthStartDay),
   );
 
-  return {
+  const emergencyReserveMonths = avgMonthlyExpenses > 0 ? summary.liquidTotal / avgMonthlyExpenses : 0;
+  const healthScore = buildHealthScore({
     savingsRate: sixMonth.totals.savingsRate,
-    emergencyReserveMonths: avgMonthlyExpenses > 0 ? summary.liquidTotal / avgMonthlyExpenses : 0,
+    emergencyReserveMonths,
+    budgetPercents: budgets.map((budget) => budget.percent),
+    totalDebt: debtOverview.youOwe,
+    monthlyIncome,
+    monthlyRecurringCommitments: monthlyCommitments,
+  });
+
+  return {
+    score: healthScore.score,
+    scoreBand: healthScore.band,
+    scoreComponents: healthScore.components,
+    monthlyIncome,
+    budgetsWithinCount: within.length,
+    budgetsTotalCount: budgets.length,
+    savingsRate: sixMonth.totals.savingsRate,
+    emergencyReserveMonths,
     monthlyRecurringCommitments: monthlyCommitments,
     subscriptionAnnualCost: subscriptionAnnual,
     totalDebt: debtOverview.youOwe,

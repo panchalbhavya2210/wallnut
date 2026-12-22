@@ -593,6 +593,22 @@ export const savedReports = sqliteTable('saved_reports', {
   updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
 });
 
+/* ------------------------------ Financial Sandbox --------------------------- */
+
+/**
+ * Saved what-if scenarios. Configurations only — the sandbox never writes to
+ * the ledger; projections are derived from the current financial baseline plus
+ * these hypothetical events.
+ */
+export const sandboxScenarios = sqliteTable('sandbox_scenarios', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  /** JSON array of SandboxEvent (see src/utils/sandbox.ts). */
+  events: text('events').notNull().default('[]'),
+  createdAt: integer('created_at', { mode: 'number' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
+});
+
 /* ------------------------------ Shopping lists ------------------------------ */
 
 /**
@@ -916,6 +932,7 @@ export type TransactionTemplate = typeof transactionTemplates.$inferSelect;
 export type TransactionAttachment = typeof transactionAttachments.$inferSelect;
 export type Installment = typeof installments.$inferSelect;
 export type SavedReport = typeof savedReports.$inferSelect;
+export type SandboxScenario = typeof sandboxScenarios.$inferSelect;
 export type ShoppingList = typeof shoppingLists.$inferSelect;
 export type ShoppingListItem = typeof shoppingListItems.$inferSelect;
 export type SharedGroup = typeof sharedGroups.$inferSelect;

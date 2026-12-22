@@ -103,6 +103,13 @@ export const migrationJournal = {
       "when": 1797938274467,
       "tag": "0013_serious_umar",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797946118532,
+      "tag": "0014_talented_inertia",
+      "breakpoints": true
     }
   ]
 } as const;
@@ -137,6 +144,8 @@ export const migrationSql: Record<string, string> = {
   'm0012': "ALTER TABLE `import_drafts` ADD `transfer_account_id` text;--> statement-breakpoint\nALTER TABLE `import_drafts` ADD `splits` text;",
   // 0013_serious_umar
   'm0013': "CREATE INDEX `transactions_date_order_idx` ON `transactions` (`date`,`created_at`,`id`);--> statement-breakpoint\nCREATE INDEX `transactions_reviewed_date_idx` ON `transactions` (`is_reviewed`,`date`);",
+  // 0014_talented_inertia
+  'm0014': "CREATE TABLE `sandbox_scenarios` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`name` text NOT NULL,\n\t`events` text DEFAULT '[]' NOT NULL,\n\t`created_at` integer NOT NULL,\n\t`updated_at` integer NOT NULL\n);\n",
 };
 
 export default { journal: migrationJournal, migrations: migrationSql };

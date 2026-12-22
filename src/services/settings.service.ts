@@ -95,6 +95,8 @@ export interface FinanceSettings {
   /** Transfers never count as spending; refunds net against expenses. */
   excludeTransfersFromSpending: boolean;
   autoPostRecurring: boolean;
+  /** Protected buffer kept out of Safe to spend (minor units, 0 = off). */
+  emergencyReserve: number;
 }
 
 export interface TransactionSettings {
@@ -261,6 +263,7 @@ export const DEFAULT_SETTINGS: SettingsGroups = {
     defaultTransactionType: 'expense',
     excludeTransfersFromSpending: true,
     autoPostRecurring: true,
+    emergencyReserve: 0,
   },
   transactions: {
     rememberMerchant: true,

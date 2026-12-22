@@ -15,7 +15,9 @@ import {
   type ReviewItem,
 } from '@/services/review.service';
 import { getSharedBalances, listSharedExpenses } from '@/services/shared.service';
-import { addDays, differenceInCalendarDays, formatDayMonth, toISODate } from '@/utils/date';
+import { getSubscriptionIntelligence } from '@/services/subscriptions.service';
+import { getPaychecks, getSpendAnomalies } from '@/services/anomalies.service';
+import { addDays, differenceInCalendarDays, formatDayMonth, fromISODate, toISODate } from '@/utils/date';
 import {
   countInboxItems,
   isInboxDismissed,
@@ -49,7 +51,19 @@ export async function addRecurringFromInbox(candidate: RecurringCandidate): Prom
 }
 
 export async function getInbox(): Promise<InboxItem[]> {
-  const [review, candidates, upcoming, goals, balances, sharedExpenses, dismissals, stagedImports] = await Promise.all([
+  const [
+    review,
+    candidates,
+    upcoming,
+    goals,
+    balances,
+    sharedExpenses,
+    dismissals,
+    stagedImports,
+    subscriptions,
+    anomalies,
+    paychecks,
+  ] = await Promise.all([
     getReviewQueue(120),
     detectRecurringCandidates(),
     getUpcoming(60),
@@ -58,6 +72,9 @@ export async function getInbox(): Promise<InboxItem[]> {
     listSharedExpenses(),
     listInboxDismissals(),
     listStagedImportBatches(),
+    getSubscriptionIntelligence(),
+    getSpendAnomalies(),
+    getPaychecks(),
   ]);
 
   const today = new Date();
@@ -101,6 +118,107 @@ export async function getInbox(): Promise<InboxItem[]> {
       refKey: candidate.merchant.toLowerCase(),
       actions: ['create_recurring', 'dismiss'],
       candidate: { ...candidate },
+    });
+  }
+
+  /* --------------------------- Subscription findings --------------------------- */
+  // On-ledger subscription intelligence: unacknowledged price rises, duplicate
+  // active schedules and subscriptions that stopped charging. Details avoid
+  // embedding money strings so Privacy Mode can never leak through plain text —
+  // the amount travels in the item's masked `amount` field.
+  const seenDuplicateGroups = new Set<string>();
+  for (const entry of subscriptions.items) {
+    if (entry.schedule.isPaused) continue;
+    const { schedule } = entry;
+
+    if (entry.priceIncreasePending && entry.priceChange) {
+      items.push({
+        id: `subscription_price_increase:${schedule.id}:${entry.currentAmount}`,
+        kind: 'subscription_price_increase',
+        priority: 'suggestion',
+        title: `${schedule.merchant} costs more than expected`,
+        detail: 'Charged more than your schedule expects — update the amount or check the plan',
+        amount: -entry.currentAmount,
+        date: entry.priceChange.date,
+        icon: 'trending-up-outline',
+        href: '/subscriptions',
+        refKey: `${schedule.id}:${entry.currentAmount}`,
+        actions: ['open', 'dismiss'],
+      });
+    }
+
+    if (entry.duplicateIds.length > 0) {
+      const groupKey = [schedule.id, ...entry.duplicateIds].sort().join('+');
+      if (!seenDuplicateGroups.has(groupKey)) {
+        seenDuplicateGroups.add(groupKey);
+        items.push({
+          id: `subscription_duplicate:${groupKey}`,
+          kind: 'subscription_duplicate',
+          priority: 'suggestion',
+          title: `Two schedules named ${schedule.merchant}`,
+          detail: 'Two active schedules share this name — keep one or untrack the extra',
+          amount: null,
+          date: null,
+          icon: 'copy-outline',
+          href: '/subscriptions',
+          refKey: groupKey,
+          actions: ['open', 'dismiss'],
+        });
+      }
+    }
+
+    if (entry.isLapsed && entry.lastChargeDate && entry.daysSinceLastCharge !== null) {
+      items.push({
+        id: `subscription_lapsed:${schedule.id}:${entry.lastChargeDate}`,
+        kind: 'subscription_lapsed',
+        priority: 'suggestion',
+        title: `${schedule.merchant} hasn’t charged recently`,
+        detail: `No matching charge for ${entry.daysSinceLastCharge} days — pause it or check if it was cancelled`,
+        amount: null,
+        date: entry.lastChargeDate,
+        icon: 'time-outline',
+        href: '/subscriptions',
+        refKey: `${schedule.id}:${entry.lastChargeDate}`,
+        actions: ['open', 'dismiss'],
+      });
+    }
+  }
+
+  /* ------------------------- Spend anomalies & paychecks ----------------------- */
+  // Category/merchant spend well above its 3-month average in the latest
+  // completed cycle, plus the largest stable monthly income stream. Details
+  // never embed money or amount-derived percentages so Privacy Mode masks the
+  // item's amount field without a plain-text leak.
+  for (const finding of anomalies.findings.slice(0, 3)) {
+    items.push({
+      id: `spend_anomaly:${finding.periodKey}:${finding.kind}:${finding.key}`,
+      kind: 'spend_anomaly',
+      priority: 'suggestion',
+      title: `${finding.name} spending is up`,
+      detail: `Well above the 3-month average in ${finding.periodLabel}`,
+      amount: -Math.abs(finding.current),
+      date: finding.periodEnd,
+      icon: finding.kind === 'merchant' ? 'storefront-outline' : 'trending-up-outline',
+      href: finding.href,
+      refKey: `${finding.periodKey}:${finding.kind}:${finding.key}`,
+      actions: finding.href ? ['open', 'dismiss'] : ['dismiss'],
+    });
+  }
+  const paycheck = paychecks[0];
+  if (paycheck) {
+    const nextDate = fromISODate(paycheck.nextExpectedDate);
+    items.push({
+      id: `paycheck_detected:${paycheck.key}`,
+      kind: 'paycheck_detected',
+      priority: 'info',
+      title: `${paycheck.merchant} looks like your paycheck`,
+      detail: `Monthly income detected · next expected around ${nextDate ? formatDayMonth(nextDate) : paycheck.nextExpectedDate}`,
+      amount: paycheck.typicalAmount,
+      date: paycheck.lastDate,
+      icon: 'cash-outline',
+      href: null,
+      refKey: paycheck.key,
+      actions: ['dismiss'],
     });
   }
 
