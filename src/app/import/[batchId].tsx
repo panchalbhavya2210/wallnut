@@ -15,19 +15,24 @@ import { confirm } from '@/components/ui/confirm';
 import { useQuery } from '@/hooks/useQuery';
 import { useMoney } from '@/hooks/useMoney';
 import { toast } from '@/stores/ui.store';
+import { ACCOUNT_TYPE_LABELS, listAccounts } from '@/services/accounts.service';
 import { buildCategoryTree, listCategories } from '@/services/categories.service';
 import {
   abandonImportBatch,
   confirmImportDrafts,
   getImportBatchBundle,
   getImportReconciliation,
+  parseDraftSplits,
   rememberMerchantForCategory,
   skipImportDrafts,
   updateImportDraft,
+  type ImportDraftPatch,
   type ImportReconciliation,
 } from '@/services/import/staging.service';
+import type { TransactionSplitInput } from '@/services/transactions.service';
+import { SplitSheet } from '@/components/SplitSheet';
 import type { ImportDraft } from '@/db/schema';
-import { formatDayMonth } from '@/utils/date';
+import { formatDayMonth, fromISODate, toISODate } from '@/utils/date';
 
 /**
  * Statement review — DESIGN.md §08 Wizard template: step and purpose →
@@ -42,19 +47,33 @@ export default function ImportReviewScreen() {
   const batchId = typeof params.batchId === 'string' ? params.batchId : '';
 
   const query = useQuery(async () => {
-    const [bundle, categories] = await Promise.all([getImportBatchBundle(batchId), listCategories()]);
-    return { bundle, categories };
+    const [bundle, categories, accounts] = await Promise.all([getImportBatchBundle(batchId), listCategories(), listAccounts()]);
+    return { bundle, categories, accounts };
   }, [batchId]);
 
   // Explicit user overrides of the default inclusion (pending + not a duplicate).
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<ImportDraft | null>(null);
-  const [sheet, setSheet] = useState<'none' | 'category' | 'date'>('none');
 
   const bundle = query.data?.bundle ?? null;
   const drafts = useMemo(() => query.data?.bundle?.drafts ?? [], [query.data?.bundle?.drafts]);
   const categories = useMemo(() => query.data?.categories ?? [], [query.data?.categories]);
+  const accounts = useMemo(() => query.data?.accounts ?? [], [query.data?.accounts]);
+  const categoryItems = useMemo(
+    () =>
+      buildCategoryTree(categories).flatMap((parent) => [
+        { id: parent.id, label: parent.name, icon: parent.icon as IconName, color: parent.color },
+        ...parent.children.map((child) => ({
+          id: child.id,
+          label: child.name,
+          icon: child.icon as IconName,
+          color: child.color,
+          section: parent.name,
+        })),
+      ]),
+    [categories],
+  );
 
   const isIncluded = (draft: ImportDraft): boolean => overrides[draft.id] ?? !draft.duplicateOf;
 
@@ -145,7 +164,7 @@ export default function ImportReviewScreen() {
     }
   };
 
-  const saveEdits = async (draft: ImportDraft, patch: Parameters<typeof updateImportDraft>[1], remember: boolean) => {
+  const saveEdits = async (draft: ImportDraft, patch: ImportDraftPatch, remember: boolean) => {
     setBusy(true);
     try {
       await updateImportDraft(draft.id, patch);
@@ -279,6 +298,11 @@ export default function ImportReviewScreen() {
                 ? categoryById.get(draft.categoryId ?? draft.suggestedCategoryId ?? '')
                 : null;
               const isSuggestionOnly = !draft.categoryId && Boolean(draft.suggestedCategoryId);
+              const transferTo =
+                draft.type === 'transfer' && draft.transferAccountId
+                  ? (accounts.find((account) => account.id === draft.transferAccountId)?.name ?? null)
+                  : null;
+              const splitCount = parseDraftSplits(draft.splits).length;
               return (
                 <React.Fragment key={draft.id}>
                   {index > 0 ? <Divider /> : null}
@@ -287,6 +311,8 @@ export default function ImportReviewScreen() {
                     checked={checked}
                     categoryName={category?.name ?? 'Uncategorised'}
                     isSuggestionOnly={isSuggestionOnly}
+                    transferTo={transferTo}
+                    splitCount={splitCount}
                     busy={busy}
                     onToggle={() => {
                       if (busy) return;
@@ -357,59 +383,18 @@ export default function ImportReviewScreen() {
       )}
 
       {/* ------------------------------ Edit sheet ------------------------------ */}
-      {editing ? (
+      {editing && bundle ? (
         <DraftEditSheet
           draft={editing}
-          categoryName={
-            (editing.categoryId ?? editing.suggestedCategoryId)
-              ? (categoryById.get(editing.categoryId ?? editing.suggestedCategoryId ?? '')?.name ?? 'None')
-              : 'Uncategorised'
-          }
+          sourceAccountId={bundle.batch.accountId}
+          categoryItems={categoryItems}
+          accounts={accounts.filter((account) => account.id !== (editing.accountId ?? bundle.batch.accountId))}
           onClose={() => setEditing(null)}
-          onPickCategory={() => setSheet('category')}
-          onPickDate={() => setSheet('date')}
           onSubmit={(patch, remember) => void saveEdits(editing, patch, remember)}
           onSkip={() => void skipOne(editing)}
           busy={busy}
         />
       ) : null}
-
-      <PickerSheet
-        visible={sheet === 'category' && Boolean(editing)}
-        onClose={() => setSheet('none')}
-        title="Choose category"
-        selectedId={editing?.categoryId ?? editing?.suggestedCategoryId ?? null}
-        items={buildCategoryTree(categories).flatMap((parent) => [
-          { id: parent.id, label: parent.name, icon: parent.icon as IconName, color: parent.color },
-          ...parent.children.map((child) => ({
-            id: child.id,
-            label: child.name,
-            icon: child.icon as IconName,
-            color: child.color,
-            section: parent.name,
-          })),
-        ])}
-        onSelect={(item) => {
-          if (!editing) return;
-          // Keep the sheet open so the "remember" choice is made together.
-          setEditing({ ...editing, categoryId: item.id });
-          setSheet('none');
-        }}
-      />
-
-      <DatePickerSheet
-        visible={sheet === 'date' && Boolean(editing)}
-        onClose={() => setSheet('none')}
-        value={editing?.date ? new Date(editing.date) : new Date()}
-        onSelect={(date) => {
-          if (!editing) return;
-          setEditing({
-            ...editing,
-            date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
-          });
-          setSheet('none');
-        }}
-      />
     </ScrollScreen>
   );
 }
@@ -588,6 +573,8 @@ function DraftRow({
   checked,
   categoryName,
   isSuggestionOnly,
+  transferTo,
+  splitCount,
   busy,
   onToggle,
   onEdit,
@@ -596,6 +583,8 @@ function DraftRow({
   checked: boolean;
   categoryName: string;
   isSuggestionOnly: boolean;
+  transferTo: string | null;
+  splitCount: number;
   busy: boolean;
   onToggle: () => void;
   onEdit: () => void;
@@ -682,7 +671,12 @@ function DraftRow({
         ) : null}
 
         <AppText variant="meta" style={{ color: d.color.mutedInk }}>
-          {dateLabel} · {categoryName}
+          {dateLabel} ·{' '}
+          {draft.type === 'transfer'
+            ? `Transfer with ${transferTo ?? 'another account'}`
+            : splitCount > 0
+              ? `${splitCount} splits`
+              : categoryName}
         </AppText>
 
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: d.space.related }}>
@@ -720,188 +714,380 @@ function DraftRow({
 
 function DraftEditSheet({
   draft,
-  categoryName,
+  sourceAccountId,
+  categoryItems,
+  accounts,
   onClose,
-  onPickCategory,
-  onPickDate,
   onSubmit,
   onSkip,
   busy,
 }: {
   draft: ImportDraft;
-  categoryName: string;
+  sourceAccountId: string;
+  categoryItems: { id: string; label: string; icon: IconName; color: string; section?: string }[];
+  accounts: { id: string; name: string; type: string }[];
   onClose: () => void;
-  onPickCategory: () => void;
-  onPickDate: () => void;
-  onSubmit: (
-    patch: { categoryId?: string | null; date?: string; merchant?: string | null; notes?: string | null; type?: 'expense' | 'income' | 'refund' | 'adjustment' },
-    remember: boolean,
-  ) => void;
+  onSubmit: (patch: ImportDraftPatch, remember: boolean) => void;
   onSkip: () => void;
   busy: boolean;
 }) {
   const theme = useTheme();
   const d = theme.design;
+  const money = useMoney();
   const [merchant, setMerchant] = useState(draft.merchant ?? '');
   const [notes, setNotes] = useState(draft.notes ?? '');
-  const [type, setType] = useState<'expense' | 'income' | 'refund' | 'adjustment'>(
-    draft.type === 'income' || draft.type === 'refund' || draft.type === 'adjustment' ? draft.type : 'expense',
+  const [type, setType] = useState<'expense' | 'income' | 'refund' | 'adjustment' | 'transfer'>(
+    draft.type === 'income' || draft.type === 'refund' || draft.type === 'adjustment' || draft.type === 'transfer'
+      ? draft.type
+      : 'expense',
+  );
+  const [categoryId, setCategoryId] = useState<string | null>(draft.categoryId ?? draft.suggestedCategoryId ?? null);
+  const [date, setDate] = useState<string>(draft.date ?? '');
+  const [transferAccountId, setTransferAccountId] = useState<string | null>(draft.transferAccountId ?? null);
+  const [splits, setSplits] = useState<TransactionSplitInput[]>(() =>
+    parseDraftSplits(draft.splits).map((split) => ({
+      categoryId: split.categoryId,
+      amount: split.amount,
+      note: split.note ?? undefined,
+    })),
   );
   const [remember, setRemember] = useState(false);
+  const [sheet, setSheet] = useState<'none' | 'category' | 'date' | 'account' | 'split'>('none');
+  const [validationError, setValidationError] = useState<string | null>(null);
 
-  const rememberable = Boolean(draft.merchant) && Boolean(draft.categoryId ?? draft.suggestedCategoryId);
-  const dateLabel = draft.date ? formatDayMonth(new Date(draft.date)) : 'No date';
+  const totalAbs = Math.abs(draft.amount ?? 0);
+  const canSplit = type === 'expense' || type === 'income' || type === 'refund';
+  const selectedCategory = categoryItems.find((item) => item.id === categoryId) ?? null;
+  const selectedAccount = accounts.find((account) => account.id === transferAccountId) ?? null;
+  const dateLabel = date ? formatDayMonth(new Date(date)) : 'No date';
+  const splitSum = splits.reduce((sum, split) => sum + Math.round(split.amount), 0);
+  const splitsValid = splits.length === 0 || splitSum === totalAbs;
+  const rememberable = type !== 'transfer' && Boolean(draft.merchant) && Boolean(categoryId);
+
+  const submit = () => {
+    setValidationError(null);
+    if (type === 'transfer') {
+      if (!transferAccountId) {
+        setValidationError('Choose the other account for this transfer.');
+        return;
+      }
+      if (transferAccountId === sourceAccountId) {
+        setValidationError('Choose two different accounts for a transfer.');
+        return;
+      }
+    }
+    if (canSplit && splits.length > 0 && !splitsValid) {
+      setValidationError('Splits must add up to the row amount.');
+      return;
+    }
+    onSubmit(
+      {
+        merchant: merchant.trim() || null,
+        notes: notes.trim() || null,
+        type,
+        categoryId: type === 'transfer' ? null : categoryId,
+        date: date || draft.date || undefined,
+        transferAccountId: type === 'transfer' ? transferAccountId : null,
+        splits: canSplit
+          ? splits.length > 0
+            ? splits.map((split) => ({
+                categoryId: split.categoryId,
+                amount: Math.round(split.amount),
+                note: split.note ?? null,
+              }))
+            : null
+          : null,
+      },
+      remember && rememberable,
+    );
+  };
 
   return (
-    <BottomSheet
-      visible
-      onClose={onClose}
-      title="Edit this row"
-      footer={
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
-          <Button
-            label="Skip row"
-            variant="secondary"
-            disabled={busy}
-            onPress={onSkip}
-            style={{ flexGrow: 1, flexBasis: 120 }}
-          />
-          <Button
-            label="Save changes"
-            loading={busy}
-            style={{ flexGrow: 2, flexBasis: 160 }}
-            onPress={() =>
-              onSubmit(
-                {
-                  merchant: merchant.trim() || null,
-                  notes: notes.trim() || null,
-                  type,
-                  categoryId: draft.categoryId ?? draft.suggestedCategoryId ?? null,
-                  date: draft.date ?? undefined,
-                },
-                remember,
-              )
-            }
-          />
-        </View>
-      }>
-      <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>
-        {draft.rawDescription ? (
-          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
-            Statement text: “{draft.rawDescription}”
-          </AppText>
-        ) : null}
-
-        <Field label="Merchant" value={merchant} onChangeText={setMerchant} placeholder="Merchant name" />
-
-        <View style={{ gap: d.space.tight }}>
-          <AppText variant="action" style={{ color: d.color.ink }}>
-            Type
-          </AppText>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
-            {(['expense', 'income', 'refund'] as const).map((option) => (
-              <Chip
-                key={option}
-                label={option === 'expense' ? 'Expense' : option === 'income' ? 'Income' : 'Refund'}
-                selected={type === option}
-                onPress={() => setType(option)}
+    <>
+      <BottomSheet
+        visible
+        onClose={onClose}
+        title="Edit this row"
+        footer={
+          <View style={{ gap: d.space.tight }}>
+            {validationError ? (
+              <AppText variant="meta" style={{ color: d.color.expense }} accessibilityLiveRegion="polite">
+                {validationError}
+              </AppText>
+            ) : null}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
+              <Button
+                label="Skip row"
+                variant="secondary"
+                disabled={busy}
+                onPress={onSkip}
+                style={{ flexGrow: 1, flexBasis: 120 }}
               />
-            ))}
-          </View>
-        </View>
-
-        <View style={{ gap: d.space.tight }}>
-          <AppText variant="action" style={{ color: d.color.ink }}>
-            Date
-          </AppText>
-          <Pressable
-            onPress={onPickDate}
-            accessibilityRole="button"
-            accessibilityLabel={`Date: ${dateLabel}. Change date`}
-            style={({ pressed }) => ({
-              minHeight: d.size.touchTarget,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: d.space.related,
-              paddingHorizontal: d.size.fieldHorizontalInset,
-              borderRadius: d.shape.input,
-              borderWidth: 1,
-              borderColor: d.color.outline,
-              backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
-            })}>
-            <AppText variant="body" style={{ color: d.color.ink }}>
-              {dateLabel}
-            </AppText>
-            <AppText variant="action" style={{ color: d.color.primary }}>
-              Change
-            </AppText>
-          </Pressable>
-        </View>
-
-        <View style={{ gap: d.space.tight }}>
-          <AppText variant="action" style={{ color: d.color.ink }}>
-            Category
-          </AppText>
-          <Pressable
-            onPress={onPickCategory}
-            accessibilityRole="button"
-            accessibilityLabel={`Category: ${categoryName}. Change category`}
-            style={({ pressed }) => ({
-              minHeight: d.size.touchTarget,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: d.space.related,
-              paddingHorizontal: d.size.fieldHorizontalInset,
-              borderRadius: d.shape.input,
-              borderWidth: 1,
-              borderColor: d.color.outline,
-              backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
-            })}>
-            <AppText variant="body" style={{ color: d.color.ink, flex: 1 }} numberOfLines={2}>
-              {categoryName}
-            </AppText>
-            <AppText variant="action" style={{ color: d.color.primary }}>
-              Change
-            </AppText>
-          </Pressable>
-        </View>
-
-        <Field label="Note (optional)" value={notes} onChangeText={setNotes} placeholder="Add context for later" />
-
-        {rememberable ? (
-          <Pressable
-            onPress={() => setRemember((value) => !value)}
-            accessibilityRole="checkbox"
-            accessibilityLabel="Always suggest this category"
-            accessibilityState={{ checked: remember }}
-            style={({ pressed }) => ({
-              flexDirection: 'row',
-              alignItems: 'flex-start',
-              gap: d.space.item,
-              minHeight: d.size.touchTarget,
-              padding: d.space.item,
-              borderRadius: d.shape.input,
-              backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
-            })}>
-            <Ionicons
-              name={remember ? 'checkbox-outline' : 'square-outline'}
-              size={d.size.iconToolbar}
-              color={remember ? d.color.primary : d.color.mutedInk}
-              accessible={false}
-            />
-            <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
-              <AppText variant="row" style={{ color: d.color.ink }}>
-                Always suggest this category
-              </AppText>
-              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
-                Saves a rule for “{draft.merchant}” — future imports preselect it and say where it came from. It never applies silently.
-              </AppText>
+              <Button
+                label="Save changes"
+                loading={busy}
+                style={{ flexGrow: 2, flexBasis: 160 }}
+                onPress={submit}
+              />
             </View>
-          </Pressable>
-        ) : null}
-      </View>
-    </BottomSheet>
+          </View>
+        }>
+        <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>
+          {draft.rawDescription ? (
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              Statement text: “{draft.rawDescription}”
+            </AppText>
+          ) : null}
+
+          <Field label="Merchant" value={merchant} onChangeText={setMerchant} placeholder="Merchant name" />
+
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Type
+            </AppText>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+              {(['expense', 'income', 'refund', 'transfer'] as const).map((option) => (
+                <Chip
+                  key={option}
+                  label={
+                    option === 'expense' ? 'Expense' : option === 'income' ? 'Income' : option === 'refund' ? 'Refund' : 'Transfer'
+                  }
+                  selected={type === option}
+                  onPress={() => {
+                    setType(option);
+                    setValidationError(null);
+                  }}
+                />
+              ))}
+            </View>
+            {type === 'transfer' ? (
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Transfers move money between your accounts and never count as spending. A credit moves money from the
+                picked account into this one; a debit moves it the other way.
+              </AppText>
+            ) : null}
+          </View>
+
+          {type === 'transfer' ? (
+            <View style={{ gap: d.space.tight }}>
+              <AppText variant="action" style={{ color: d.color.ink }}>
+                Other account
+              </AppText>
+              <Pressable
+                onPress={() => setSheet('account')}
+                accessibilityRole="button"
+                accessibilityLabel={`Other account: ${selectedAccount?.name ?? 'Choose account'}. Change account`}
+                style={({ pressed }) => ({
+                  minHeight: d.size.touchTarget,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: d.space.related,
+                  paddingHorizontal: d.size.fieldHorizontalInset,
+                  borderRadius: d.shape.input,
+                  borderWidth: 1,
+                  borderColor: d.color.outline,
+                  backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+                })}>
+                <AppText
+                  variant="body"
+                  style={{ color: selectedAccount ? d.color.ink : d.color.mutedInk, flex: 1 }}
+                  numberOfLines={2}>
+                  {selectedAccount?.name ?? (accounts.length === 0 ? 'No other account — add one first' : 'Choose account')}
+                </AppText>
+                <AppText variant="action" style={{ color: d.color.primary }}>
+                  Change
+                </AppText>
+              </Pressable>
+            </View>
+          ) : null}
+
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Date
+            </AppText>
+            <Pressable
+              onPress={() => setSheet('date')}
+              accessibilityRole="button"
+              accessibilityLabel={`Date: ${dateLabel}. Change date`}
+              style={({ pressed }) => ({
+                minHeight: d.size.touchTarget,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: d.space.related,
+                paddingHorizontal: d.size.fieldHorizontalInset,
+                borderRadius: d.shape.input,
+                borderWidth: 1,
+                borderColor: d.color.outline,
+                backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+              })}>
+              <AppText variant="body" style={{ color: d.color.ink }}>
+                {dateLabel}
+              </AppText>
+              <AppText variant="action" style={{ color: d.color.primary }}>
+                Change
+              </AppText>
+            </Pressable>
+          </View>
+
+          {type !== 'transfer' ? (
+            <View style={{ gap: d.space.tight }}>
+              <AppText variant="action" style={{ color: d.color.ink }}>
+                Category
+              </AppText>
+              <Pressable
+                onPress={() => setSheet('category')}
+                accessibilityRole="button"
+                accessibilityLabel={`Category: ${selectedCategory?.label ?? 'Uncategorised'}. Change category`}
+                style={({ pressed }) => ({
+                  minHeight: d.size.touchTarget,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: d.space.related,
+                  paddingHorizontal: d.size.fieldHorizontalInset,
+                  borderRadius: d.shape.input,
+                  borderWidth: 1,
+                  borderColor: d.color.outline,
+                  backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+                })}>
+                <AppText variant="body" style={{ color: d.color.ink, flex: 1 }} numberOfLines={2}>
+                  {selectedCategory?.label ?? 'Uncategorised'}
+                </AppText>
+                <AppText variant="action" style={{ color: d.color.primary }}>
+                  Change
+                </AppText>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {canSplit && totalAbs > 0 ? (
+            <View style={{ gap: d.space.tight }}>
+              <AppText variant="action" style={{ color: d.color.ink }}>
+                Splits
+              </AppText>
+              <Button
+                label={
+                  splits.length > 0
+                    ? `${splits.length} split${splits.length === 1 ? '' : 's'} · ${money.format(splitSum)} of ${money.format(totalAbs)}`
+                    : 'Split across categories'
+                }
+                variant="secondary"
+                icon="git-branch-outline"
+                disabled={busy}
+                onPress={() => setSheet('split')}
+                style={{ alignSelf: 'flex-start' }}
+              />
+              {splits.length > 0 && !splitsValid ? (
+                <AppText variant="meta" style={{ color: d.color.warning }}>
+                  Splits must add up to {money.format(totalAbs)} to save this row.
+                </AppText>
+              ) : null}
+              {splits.length > 0 ? (
+                <Button
+                  label="Clear splits"
+                  variant="ghost"
+                  disabled={busy}
+                  onPress={() => setSplits([])}
+                  style={{ alignSelf: 'flex-start' }}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
+          <Field label="Note (optional)" value={notes} onChangeText={setNotes} placeholder="Add context for later" />
+
+          {rememberable ? (
+            <Pressable
+              onPress={() => setRemember((value) => !value)}
+              accessibilityRole="checkbox"
+              accessibilityLabel="Always suggest this category"
+              accessibilityState={{ checked: remember }}
+              style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                gap: d.space.item,
+                minHeight: d.size.touchTarget,
+                padding: d.space.item,
+                borderRadius: d.shape.input,
+                backgroundColor: pressed ? d.color.pressed : d.color.mutedSurface,
+              })}>
+              <Ionicons
+                name={remember ? 'checkbox-outline' : 'square-outline'}
+                size={d.size.iconToolbar}
+                color={remember ? d.color.primary : d.color.mutedInk}
+                accessible={false}
+              />
+              <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                <AppText variant="row" style={{ color: d.color.ink }}>
+                  Always suggest this category
+                </AppText>
+                <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                  Saves a rule for “{draft.merchant}” — future imports preselect it and say where it came from. It never
+                  applies silently.
+                </AppText>
+              </View>
+            </Pressable>
+          ) : null}
+        </View>
+      </BottomSheet>
+
+      <PickerSheet
+        visible={sheet === 'category'}
+        onClose={() => setSheet('none')}
+        title="Choose category"
+        selectedId={categoryId}
+        items={categoryItems}
+        onSelect={(item) => {
+          setCategoryId(item.id);
+          setValidationError(null);
+          setSheet('none');
+        }}
+      />
+
+      <DatePickerSheet
+        visible={sheet === 'date'}
+        onClose={() => setSheet('none')}
+        value={fromISODate(date) ?? new Date()}
+        onSelect={(picked) => {
+          setDate(toISODate(picked));
+          setSheet('none');
+        }}
+      />
+
+      <PickerSheet
+        visible={sheet === 'account'}
+        onClose={() => setSheet('none')}
+        title="Transfer account"
+        selectedId={transferAccountId}
+        items={accounts.map((account) => ({
+          id: account.id,
+          label: account.name,
+          subtitle:
+            account.type && account.type in ACCOUNT_TYPE_LABELS
+              ? ACCOUNT_TYPE_LABELS[account.type as keyof typeof ACCOUNT_TYPE_LABELS]
+              : undefined,
+          icon: 'wallet-outline' as IconName,
+        }))}
+        onSelect={(item) => {
+          setTransferAccountId(item.id);
+          setValidationError(null);
+          setSheet('none');
+        }}
+      />
+
+      <SplitSheet
+        visible={sheet === 'split'}
+        onClose={() => setSheet('none')}
+        total={totalAbs}
+        splits={splits}
+        onSplits={(next) => {
+          setSplits(next);
+          setValidationError(null);
+        }}
+        categories={categoryItems}
+      />
+    </>
   );
 }

@@ -85,6 +85,13 @@
       "when": 1797864310087,
       "tag": "0011_lame_catseye",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797917270976,
+      "tag": "0012_confused_frightful_four",
+      "breakpoints": true
     }
   ]
 }

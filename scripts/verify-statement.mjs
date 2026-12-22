@@ -30,15 +30,21 @@ const check = (label, ok) => {
 mkdirSync(join(ROOT, 'screenshots'), { recursive: true });
 mkdirSync(join(ROOT, '.expo', 'verify'), { recursive: true });
 const csvPath = join(ROOT, '.expo', 'verify', 'statement-fixture.csv');
+const pad2 = (value) => String(value).padStart(2, '0');
+const dayOffsetISO = (offset) => {
+  const date = new Date();
+  date.setDate(date.getDate() + offset);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+};
 writeFileSync(
   csvPath,
   [
     'Date,Merchant,Description,Amount,Category',
-    '2026-10-01,Starbucks Coffee,Card payment,-420,Food & Dining',
-    '2026-10-01,Starbucks Coffee,Card payment,-420,Food & Dining',
-    '2026-10-02,AMZN Mktp IN,Order 4412,-1499,Shopping',
-    '2026-10-03,Salary Credit,Salary for October,60450,Salary',
-    '2026-10-04,Ola Cabs,Ride to airport,-230,Transport',
+    `${dayOffsetISO(-3)},Starbucks Coffee,Card payment,-420,Food & Dining`,
+    `${dayOffsetISO(-3)},Starbucks Coffee,Card payment,-420,Food & Dining`,
+    `${dayOffsetISO(-2)},AMZN Mktp IN,Order 4412,-1499,Shopping`,
+    `${dayOffsetISO(-1)},Salary Credit,Salary for October,60450,Salary`,
+    `${dayOffsetISO(0)},Ola Cabs,Ride to airport,-230,Transport`,
     'not-a-date,Broken,Broken row,,Misc',
   ].join('\n'),
   'utf8',
@@ -82,6 +88,21 @@ const clickText = async (needle, { last = false } = {}) => {
     needle,
     last,
   );
+  await sleep(400);
+  return clicked;
+};
+const clickLabelPrefix = async (prefix) => {
+  const clicked = await page.evaluate((value) => {
+    const candidates = Array.from(document.querySelectorAll('[aria-label]')).filter((node) => {
+      if (!(node.getAttribute('aria-label') || '').startsWith(value)) return false;
+      const rect = node.getBoundingClientRect();
+      return (rect.width ?? 0) > 0 && (rect.height ?? 0) > 0;
+    });
+    const target = candidates[candidates.length - 1];
+    if (!target) return false;
+    target.click();
+    return true;
+  }, prefix);
   await sleep(400);
   return clicked;
 };
@@ -133,7 +154,7 @@ await sleep(2500);
 check('review screen', await waitForText('Review transactions'));
 await sleep(1200);
 body = await text();
-check('review says nothing is in the ledger yet', body.includes('nothing is in your ledger yet'));
+check('review says nothing is in the ledger yet', body.includes('No records saved yet'));
 check('review shows the duplicate chip', body.includes('Possible duplicate'));
 check('review shows statement rows', body.includes('Starbucks') && body.includes('Salary Credit'));
 await screenshot('statement-review');
@@ -141,7 +162,7 @@ await screenshot('statement-review');
 const reviewUrl = page.url();
 
 // ------------------------------------------------------------ edit + memory
-const openedEdit = await clickLabel('Edit this row', 2);
+const openedEdit = await clickLabelPrefix('Edit Amazon');
 await sleep(800);
 check('edit sheet opens', openedEdit && (await waitForText('Edit this row')));
 await screenshot('statement-edit');
@@ -177,7 +198,7 @@ await clickText(addLabel ? `Add ${addLabel[1]} transactions` : 'Add');
 let leftReview = false;
 for (let attempt = 0; attempt < 60 && !leftReview; attempt++) {
   body = await text();
-  if (!body.includes('nothing is in your ledger yet') || body.includes('NET WORTH')) leftReview = true;
+  if (!body.includes('Review transactions') || body.includes('NET WORTH') || body.includes('Import & export')) leftReview = true;
   else await sleep(500);
 }
 console.log(`  landed on ${page.url()}`);

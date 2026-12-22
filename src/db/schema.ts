@@ -226,6 +226,10 @@ export const importDrafts = sqliteTable(
     rawDescription: text('raw_description'),
     /** Destination account (batch default unless a rule rerouted the row). */
     accountId: text('account_id'),
+    /** Explicitly marked transfer in review: destination account. */
+    transferAccountId: text('transfer_account_id'),
+    /** Explicit split allocations in review (JSON: [{ categoryId, amount, note? }]). */
+    splits: text('splits'),
     /** The category that will be written; chosen or applied by rules. */
     categoryId: text('category_id'),
     categorySource: text('category_source', { enum: ['rule', 'statement', 'manual', 'suggestion'] }),

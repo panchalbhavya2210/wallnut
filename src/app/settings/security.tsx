@@ -4,17 +4,26 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 
 import { useDesignLayout } from '@/hooks/useDesignLayout';
+import { useQuery } from '@/hooks/useQuery';
 import { useTheme } from '@/theme/theme';
-import { ListGroup, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
+import { Divider, ListGroup, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
 import { Button, LinkRow, SettingSwitch } from '@/components/ui/controls';
 import { InfoBanner } from '@/components/ui/feedback';
 import { BottomSheet, PickerSheet } from '@/components/ui/sheets';
+import { confirm } from '@/components/ui/confirm';
 import { PinPad } from '@/security/PinPad';
 import { PIN_LENGTH, hashPin, verifyPin } from '@/security/pin';
 import { useSettingsStore } from '@/stores/settings.store';
 import { useLockStore } from '@/stores/lock.store';
 import { toast } from '@/stores/ui.store';
+import {
+  abandonImportBatch,
+  deleteAllStagedImportData,
+  getStatementDataSummary,
+  listStagedImportBatches,
+  purgeImportHistory,
+} from '@/services/import/staging.service';
 
 const LOCK_TIMEOUT_OPTIONS = [
   { id: '0', label: 'Immediately', subtitle: 'Lock as soon as the app leaves the screen' },
@@ -48,10 +57,91 @@ export default function SecuritySettings() {
   const layout = useDesignLayout();
   const security = useSettingsStore((state) => state.security);
   const update = useSettingsStore((state) => state.update);
+  const pdfTemplates = useSettingsStore((state) => state.statements?.pdfTemplates ?? []);
   const lock = useLockStore((state) => state.lock);
   const [hardware, setHardware] = useState<{ available: boolean; enrolled: boolean; types: string[] } | null>(null);
   const [pinSheet, setPinSheet] = useState<'none' | 'setup' | 'change'>('none');
   const [timeoutSheet, setTimeoutSheet] = useState(false);
+  const [statementBusy, setStatementBusy] = useState(false);
+
+  const statementQuery = useQuery(async () => {
+    const [summary, staged] = await Promise.all([getStatementDataSummary(), listStagedImportBatches()]);
+    return { summary, staged };
+  }, []);
+  const statementSummary = statementQuery.data?.summary ?? { stagedBatches: 0, stagedDrafts: 0, committedBatches: 0 };
+  const statementStaged = statementQuery.data?.staged ?? [];
+
+  const deleteStagedBatch = async (batchId: string, label: string) => {
+    const ok = await confirm({
+      title: `Delete staged data for ${label}?`,
+      message: 'Every staged row and its extracted statement text are deleted. Nothing is added to or removed from your ledger.',
+      confirmLabel: 'Delete staged data',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setStatementBusy(true);
+    try {
+      await abandonImportBatch(batchId);
+      toast.show('Staged statement data deleted');
+      statementQuery.refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not delete the staged data');
+    } finally {
+      setStatementBusy(false);
+    }
+  };
+
+  const deleteAllStaged = async () => {
+    const ok = await confirm({
+      title: 'Delete all staged statement data?',
+      message: 'Every staged draft, its extracted text and pending reconciliation metadata are deleted. Nothing is added to or removed from your ledger.',
+      confirmLabel: 'Delete all staged data',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setStatementBusy(true);
+    try {
+      await deleteAllStagedImportData();
+      toast.show('Staged statement data deleted');
+      statementQuery.refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not delete the staged data');
+    } finally {
+      setStatementBusy(false);
+    }
+  };
+
+  const deleteLayouts = async () => {
+    const ok = await confirm({
+      title: 'Delete saved statement layouts?',
+      message: 'Saved PDF column layouts are removed. Future PDF statements ask you to confirm the columns again.',
+      confirmLabel: 'Delete layouts',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    update('statements', { pdfTemplates: [] });
+    toast.show('Saved statement layouts deleted');
+  };
+
+  const deleteHistory = async () => {
+    const ok = await confirm({
+      title: 'Delete statement import history?',
+      message: 'Completed import batches and their reconciliation metadata are deleted. Transactions you already saved stay in your ledger and keep their imported label.',
+      confirmLabel: 'Delete history',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setStatementBusy(true);
+    try {
+      await purgeImportHistory();
+      toast.show('Statement import history deleted');
+      statementQuery.refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not delete the import history');
+    } finally {
+      setStatementBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -115,7 +205,10 @@ export default function SecuritySettings() {
 
   return (
     <ScrollScreen>
-      <ScreenHeader title="Security & privacy" />
+      <ScreenHeader
+        title="Security & privacy"
+        subtitle="App lock, privacy mode and statement data controls"
+      />
 
       <View style={{ gap: layout.sectionGap }}>
         <InfoBanner
@@ -183,6 +276,125 @@ export default function SecuritySettings() {
             value={security.hideAmounts}
             onValueChange={(value) => update('security', { hideAmounts: value })}
           />
+        </ListGroup>
+
+        <ListGroup title="Statement imports">
+          <View style={{ paddingVertical: d.space.item, gap: d.space.tight }}>
+            <AppText variant="row" style={{ color: d.color.ink }}>
+              Originals are never kept
+            </AppText>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              PDF, OFX and CSV files are read on this device and discarded after extraction. Original files are never
+              copied into Wallnut, PDF passwords are never stored or logged, and statement data is never uploaded.
+            </AppText>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              Staged drafts live only in this app’s database until you confirm or abandon them. They are deleted the
+              moment every row is resolved, excluded from backups, and account numbers are dropped from completed
+              import metadata.
+            </AppText>
+          </View>
+          <Divider />
+          <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+            <View style={{ gap: d.space.micro }}>
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                Staged statement data
+              </AppText>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                {statementSummary.stagedBatches === 0
+                  ? 'Nothing staged right now.'
+                  : `${statementSummary.stagedDrafts} staged row${statementSummary.stagedDrafts === 1 ? '' : 's'} waiting in ${statementSummary.stagedBatches} statement${statementSummary.stagedBatches === 1 ? '' : 's'}.`}
+              </AppText>
+            </View>
+            {statementStaged.length > 0 ? (
+              <View>
+                {statementStaged.map((batch, index) => {
+                  const label = batch.fileName ?? `${batch.source.toUpperCase()} statement`;
+                  return (
+                    <React.Fragment key={batch.id}>
+                      {index > 0 ? <Divider /> : null}
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: d.space.related,
+                          paddingVertical: d.space.item,
+                        }}>
+                        <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                          <AppText variant="body" numberOfLines={1} style={{ color: d.color.ink }}>
+                            {label}
+                          </AppText>
+                          <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                            {batch.pending} staged row{batch.pending === 1 ? '' : 's'} · delete everything from this import
+                          </AppText>
+                        </View>
+                        <Button
+                          label="Delete"
+                          variant="ghost"
+                          disabled={statementBusy}
+                          onPress={() => void deleteStagedBatch(batch.id, label)}
+                        />
+                      </View>
+                    </React.Fragment>
+                  );
+                })}
+              </View>
+            ) : null}
+            {statementSummary.stagedBatches > 0 ? (
+              <Button
+                label="Delete all staged data"
+                variant="secondary"
+                icon="trash-outline"
+                disabled={statementBusy}
+                onPress={() => void deleteAllStaged()}
+                style={{ alignSelf: 'flex-start' }}
+              />
+            ) : null}
+          </View>
+          <Divider />
+          <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+            <View style={{ gap: d.space.micro }}>
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                Saved PDF layouts
+              </AppText>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                {pdfTemplates.length === 0
+                  ? 'No bank column layouts saved.'
+                  : `${pdfTemplates.length} bank layout${pdfTemplates.length === 1 ? '' : 's'}: ${pdfTemplates.map((template) => template.name).join(', ')}.`}
+              </AppText>
+            </View>
+            {pdfTemplates.length > 0 ? (
+              <Button
+                label="Delete saved layouts"
+                variant="secondary"
+                icon="trash-outline"
+                onPress={() => void deleteLayouts()}
+                style={{ alignSelf: 'flex-start' }}
+              />
+            ) : null}
+          </View>
+          <Divider />
+          <View style={{ paddingVertical: d.space.item, gap: d.space.related }}>
+            <View style={{ gap: d.space.micro }}>
+              <AppText variant="row" style={{ color: d.color.ink }}>
+                Import history
+              </AppText>
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                {statementSummary.committedBatches === 0
+                  ? 'No completed import batches kept.'
+                  : `${statementSummary.committedBatches} completed batch${statementSummary.committedBatches === 1 ? '' : 'es'} kept for reconciliation — balances and periods only, no raw statement text.`}
+              </AppText>
+            </View>
+            {statementSummary.committedBatches > 0 ? (
+              <Button
+                label="Delete import history"
+                variant="secondary"
+                icon="trash-outline"
+                disabled={statementBusy}
+                onPress={() => void deleteHistory()}
+                style={{ alignSelf: 'flex-start' }}
+              />
+            ) : null}
+          </View>
         </ListGroup>
 
         <ListGroup title="What Wallnut never does">

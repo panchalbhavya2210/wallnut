@@ -22,7 +22,7 @@ import {
 import { AppText, MoneyText } from '@/components/ui/text';
 import { Button, Chip, SegmentedControl } from '@/components/ui/controls';
 import { EmptyState, ErrorBlock, InfoBanner } from '@/components/ui/feedback';
-import { Section, StatusLabel } from '@/components/ui/primitives';
+import { Section, StatusLabel, Field as InputField } from '@/components/ui/primitives';
 import { BottomSheet, DatePickerSheet, PickerSheet } from '@/components/ui/sheets';
 import { confirm } from '@/components/ui/confirm';
 import { useSettingsStore } from '@/stores/settings.store';
@@ -31,16 +31,30 @@ import { ACCOUNT_TYPE_LABELS, listAccounts } from '@/services/accounts.service';
 import { listCategories } from '@/services/categories.service';
 import {
   OFX_MAPPING,
+  PDF_MAPPING,
   autoDetectMapping,
   commitImport,
   parseOfx,
   previewCsv,
   previewOfx,
+  previewPdfRows,
   statementMetaFromOfx,
   type ImportContext,
   type StatementMeta,
 } from '@/services/import';
+import { extractPdfLines } from '@/services/import/pdfText';
 import { maskAccountNumber } from '@/utils/ofx';
+import {
+  detectPdfLayout,
+  findMatchingTemplate,
+  parsePdfStatement,
+  statementMetaFromPdf,
+  upsertPdfTemplate,
+  type PdfDetectedLayout,
+  type PdfParseOptions,
+  type PdfParseResult,
+  type PdfStatementTemplate,
+} from '@/utils/pdf-statement';
 import { listStagedImportBatches, stageImportPreview } from '@/services/import/staging.service';
 import {
   countTransactionExportRows,
@@ -83,6 +97,7 @@ type BusyKind =
   | 'restore'
   | 'wipe'
   | 'sample'
+  | 'pdf'
   | WizardBusyKind;
 
 interface RestorePreview {
@@ -98,12 +113,25 @@ export default function DataScreen() {
   const money = useMoney();
 
   const [mode, setMode] = useState<'home' | 'map' | 'preview' | 'done'>('home');
-  const [source, setSource] = useState<'csv' | 'ofx'>('csv');
+  const [source, setSource] = useState<'csv' | 'ofx' | 'pdf'>('csv');
   const [fileName, setFileName] = useState<string | null>(null);
   const [statementMeta, setStatementMeta] = useState<StatementMeta | null>(null);
   const [csvText, setCsvText] = useState('');
   const [headers, setHeaders] = useState<string[]>([]);
   const [mapping, setMapping] = useState<ImportMapping>({});
+  const [pdfLines, setPdfLines] = useState<string[]>([]);
+  const [pdfPageCount, setPdfPageCount] = useState(0);
+  const [pdfDetected, setPdfDetected] = useState<PdfDetectedLayout | null>(null);
+  const [pdfOptions, setPdfOptions] = useState<PdfParseOptions | null>(null);
+  const [pdfLayoutName, setPdfLayoutName] = useState('');
+  const [pdfTemplateId, setPdfTemplateId] = useState<string | null>(null);
+  const [pdfAppliedTemplate, setPdfAppliedTemplate] = useState<PdfStatementTemplate | null>(null);
+  const [pdfPassword, setPdfPassword] = useState<{
+    uri: string;
+    bytes?: Uint8Array;
+    fileName: string;
+    error: string | null;
+  } | null>(null);
   const [accountId, setAccountId] = useState<string | null>(null);
   const [defaultCategoryId, setDefaultCategoryId] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
@@ -116,6 +144,10 @@ export default function DataScreen() {
   const busy = busyKind !== null;
 
   const importSamples = useMemo(() => parseCsvSample(csvText, headers), [csvText, headers]);
+  const pdfParsed = useMemo<PdfParseResult | null>(() => {
+    if (source !== 'pdf' || !pdfOptions || pdfLines.length === 0) return null;
+    return parsePdfStatement(pdfLines, pdfOptions);
+  }, [source, pdfOptions, pdfLines]);
 
   /* ------------------------------- Export setup ------------------------------ */
   const [exportFormat, setExportFormat] = useState<'csv' | 'json'>('csv');
@@ -286,7 +318,7 @@ export default function DataScreen() {
 
   const readPickedFile = async (): Promise<{ text: string; name: string } | null> => {
     const result = await DocumentPicker.getDocumentAsync({
-      type: ['text/csv', 'text/comma-separated-values', 'application/csv', 'application/json', 'text/plain', '*/*'],
+      type: ['text/csv', 'text/comma-separated-values', 'application/csv', 'application/json', 'text/plain', 'application/pdf', '*/*'],
       copyToCacheDirectory: true,
       multiple: false,
     });
@@ -301,11 +333,146 @@ export default function DataScreen() {
     return { text: await handle.text(), name };
   };
 
+  const beginPdfImport = (name: string, lines: string[], pageCount: number) => {
+    const detected = detectPdfLayout(lines);
+    const templates = useSettingsStore.getState().statements?.pdfTemplates ?? [];
+    const match = findMatchingTemplate(templates, detected.signature);
+    setSource('pdf');
+    setFileName(name);
+    setStatementMeta(null);
+    setCsvText('');
+    setHeaders([]);
+    setMapping({});
+    setPdfLines(lines);
+    setPdfPageCount(pageCount);
+    setPdfDetected(detected);
+    setPdfOptions(
+      match
+        ? { dateOrder: match.dateOrder, amountStyle: match.amountStyle, hasBalance: match.hasBalance }
+        : { dateOrder: detected.dateOrder, amountStyle: detected.amountStyle, hasBalance: detected.hasBalance },
+    );
+    setPdfLayoutName(match?.name ?? detected.suggestedName);
+    setPdfTemplateId(match?.id ?? null);
+    setPdfAppliedTemplate(match);
+    setAccountId(accounts.data?.[0]?.id ?? null);
+    setIncludeDuplicates(false);
+    setPreview(null);
+    setMode('map');
+  };
+
+  const handlePdfPicked = async (asset: {
+    uri: string;
+    name?: string | null;
+    mimeType?: string | null;
+    file?: File | null;
+  }) => {
+    const name = asset.name ?? 'statement.pdf';
+    let bytes: Uint8Array | undefined;
+    try {
+      const file = asset.file ?? null;
+      if (file && typeof file.arrayBuffer === 'function') bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      bytes = undefined;
+    }
+    setPdfPassword(null);
+    setBusyKind('pdf');
+    try {
+      const result = await extractPdfLines({ uri: asset.uri, bytes });
+      if (!result.ok) {
+        if (result.code === 'password_required' || result.code === 'incorrect_password') {
+          setPdfPassword({
+            uri: asset.uri,
+            bytes,
+            fileName: name,
+            error: result.code === 'incorrect_password' ? result.message : null,
+          });
+        } else {
+          toast.error(result.message, { title: 'Could not read PDF' });
+        }
+        return;
+      }
+      beginPdfImport(name, result.lines, result.pageCount);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not read that PDF');
+    } finally {
+      setBusyKind(null);
+    }
+  };
+
+  const pickPdf = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['application/pdf'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      await handlePdfPicked({
+        uri: asset.uri,
+        name: asset.name,
+        mimeType: asset.mimeType,
+        file: (asset as unknown as { file?: File }).file ?? null,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not open the file picker');
+    }
+  };
+
+  const submitPdfPassword = async (password: string) => {
+    if (!pdfPassword || busyRef.current) return;
+    busyRef.current = true;
+    setBusyKind('pdf');
+    try {
+      const current = pdfPassword;
+      const result = await extractPdfLines({ uri: current.uri, bytes: current.bytes, password });
+      if (!result.ok) {
+        if (result.code === 'password_required' || result.code === 'incorrect_password') {
+          setPdfPassword({ ...current, error: result.message });
+        } else {
+          setPdfPassword(null);
+          toast.error(result.message, { title: 'Could not read PDF' });
+        }
+        return;
+      }
+      setPdfPassword(null);
+      beginPdfImport(current.fileName, result.lines, result.pageCount);
+    } catch (error) {
+      setPdfPassword((state) => (state ? { ...state, error: error instanceof Error ? error.message : 'Could not read that PDF' } : state));
+    } finally {
+      busyRef.current = false;
+      setBusyKind(null);
+    }
+  };
+
   const pickCsv = async () => {
     try {
-      const picked = await readPickedFile();
-      if (!picked) return;
-      const { text, name } = picked;
+      const picker = await DocumentPicker.getDocumentAsync({
+        type: ['text/csv', 'text/comma-separated-values', 'application/csv', 'application/json', 'text/plain', 'application/pdf', 'application/vnd.ms-excel', '*/*'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (picker.canceled || !picker.assets[0]) return;
+      const pickedAsset = picker.assets[0];
+      if (/\.pdf$/i.test(pickedAsset.name ?? '') || pickedAsset.mimeType === 'application/pdf') {
+        await handlePdfPicked({
+          uri: pickedAsset.uri,
+          name: pickedAsset.name,
+          mimeType: pickedAsset.mimeType,
+          file: (pickedAsset as unknown as { file?: File }).file ?? null,
+        });
+        return;
+      }
+      const assetFile = (pickedAsset as unknown as { file?: File }).file;
+      let text: string;
+      const name = pickedAsset.name ?? 'file';
+      if (assetFile && typeof assetFile.text === 'function') {
+        text = await assetFile.text();
+      } else {
+        const { File } = await import('expo-file-system');
+        const handle = new File(pickedAsset.uri);
+        text = await handle.text();
+      }
       if (text.trim().startsWith('{')) {
         toast.error('That looks like a JSON backup — use Restore instead.');
         return;
@@ -351,9 +518,32 @@ export default function DataScreen() {
       toast.error('Choose the account these transactions belong to.');
       return;
     }
+    if (source === 'pdf' && (!pdfParsed || !pdfOptions || !pdfDetected)) {
+      toast.error('This PDF has not been read yet. Pick it again.');
+      return;
+    }
+    if (source === 'pdf' && pdfParsed && pdfParsed.rows.length === 0) {
+      toast.error('No transaction rows were recognised. Adjust the columns or pick another statement.');
+      return;
+    }
     setBusyKind('preview');
     try {
-      if (source === 'ofx') {
+      if (source === 'pdf' && pdfParsed && pdfOptions && pdfDetected) {
+        // Confirming the columns is the moment the per-bank layout is saved.
+        const store = useSettingsStore.getState();
+        const nextTemplates = upsertPdfTemplate(store.statements?.pdfTemplates ?? [], {
+          id: pdfTemplateId,
+          name: pdfLayoutName.trim() || pdfDetected.suggestedName || 'Statement layout',
+          signature: pdfDetected.signature,
+          header: pdfParsed.header,
+          options: pdfOptions,
+        });
+        store.update('statements', { pdfTemplates: nextTemplates });
+        setPdfTemplateId(nextTemplates[0]?.id ?? pdfTemplateId);
+        setStatementMeta(statementMetaFromPdf(pdfParsed, fileName));
+        const next = await previewPdfRows(pdfParsed.rows, { accountId, defaultCategoryId });
+        setPreview(next);
+      } else if (source === 'ofx') {
         const parsed = await previewOfx(csvText, { accountId, defaultCategoryId, fileName });
         setPreview(parsed.preview);
         setStatementMeta(parsed.meta);
@@ -380,7 +570,7 @@ export default function DataScreen() {
         accountId,
         defaultCategoryId,
         fileName,
-        statement: source === 'ofx' ? statementMeta : null,
+        statement: source === 'ofx' || source === 'pdf' ? statementMeta : null,
       });
       toast.show(`${stagedBatch.staged} rows staged for review`);
       setMode('home');
@@ -397,9 +587,11 @@ export default function DataScreen() {
     if (!preview || !accountId) return;
     setBusyKind('import');
     try {
+      const mappingForSource =
+        source === 'ofx' ? (OFX_MAPPING as ImportMapping) : source === 'pdf' ? PDF_MAPPING : mapping;
       const outcome = await commitImport(
         preview,
-        { mapping: source === 'ofx' ? (OFX_MAPPING as ImportMapping) : mapping, accountId, defaultCategoryId, source },
+        { mapping: mappingForSource, accountId, defaultCategoryId, source },
         { includeDuplicates },
       );
       setResult(outcome);
@@ -541,7 +733,29 @@ export default function DataScreen() {
           setSource('csv');
           setStatementMeta(null);
           setFileName(null);
+          setPdfLines([]);
+          setPdfPageCount(0);
+          setPdfDetected(null);
+          setPdfOptions(null);
+          setPdfLayoutName('');
+          setPdfTemplateId(null);
+          setPdfAppliedTemplate(null);
         }}
+        pdf={
+          source === 'pdf' && pdfParsed && pdfDetected && pdfOptions
+            ? {
+                parsed: pdfParsed,
+                detected: pdfDetected,
+                options: pdfOptions,
+                onOptions: setPdfOptions,
+                layoutName: pdfLayoutName,
+                onLayoutName: setPdfLayoutName,
+                appliedTemplateName: pdfAppliedTemplate?.name ?? null,
+                pageCount: pdfPageCount,
+                lineCount: pdfLines.length,
+              }
+            : null
+        }
         sheet={sheet}
         onSheet={setSheet}
         accounts={accounts.data ?? []}
@@ -571,7 +785,7 @@ export default function DataScreen() {
     <ScrollScreen>
       <ScreenHeader
         title="Import & export"
-        subtitle="CSV, OFX/QFX, JSON backup and restore — all processed on this device"
+        subtitle="CSV, OFX/QFX, PDF statements, JSON backup and restore — all processed on this device"
       />
 
       <View style={{ gap: layout.sectionGap }}>
@@ -764,7 +978,8 @@ export default function DataScreen() {
             footer={
               <AppText variant="meta" style={{ color: d.color.mutedInk, marginTop: d.space.item }}>
                 Import runs in four steps: choose a file, confirm details, preview rows, then review and confirm. Nothing
-                is saved before you confirm. OFX/QFX statements are read automatically — no column mapping needed.
+                is saved before you confirm. OFX/QFX statements are read automatically — PDF statements get a column
+                check you can save per bank. Original files are never kept.
               </AppText>
             }>
             <ListRow
@@ -784,6 +999,14 @@ export default function DataScreen() {
               chevron
             />
             <ListRow
+              title="Import PDF statement"
+              subtitle="Text-based bank or card statement — check the columns, then review before saving"
+              icon="document-attach-outline"
+              onPress={() => void pickPdf()}
+              disabled={busy}
+              chevron
+            />
+            <ListRow
               title="Restore JSON backup"
               subtitle="Preview what is replaced before anything changes"
               icon="refresh-circle-outline"
@@ -798,6 +1021,12 @@ export default function DataScreen() {
               disabled
             />
           </ListGroup>
+
+          {busyKind === 'pdf' ? (
+            <AppText variant="meta" accessibilityLiveRegion="polite" style={{ color: d.color.mutedInk }}>
+              Reading the statement on this device…
+            </AppText>
+          ) : null}
 
           {staged.error ? <ErrorBlock message={staged.error.message} onRetry={staged.refresh} /> : null}
 
@@ -1006,7 +1235,85 @@ export default function DataScreen() {
           </View>
         ) : null}
       </BottomSheet>
+
+      {pdfPassword ? (
+        <PdfPasswordSheet
+          state={pdfPassword}
+          busy={busyKind === 'pdf'}
+          onClose={() => {
+            if (busyKind !== 'pdf') setPdfPassword(null);
+          }}
+          onSubmit={(password) => void submitPdfPassword(password)}
+        />
+      ) : null}
     </ScrollScreen>
+  );
+}
+
+/* --------------------------- Password-protected PDF -------------------------- */
+
+/**
+ * Asks for a PDF password for this one read. The value stays in this sheet's
+ * local state only, is never logged or persisted, and is discarded as soon as
+ * the sheet closes or the document is unlocked.
+ */
+function PdfPasswordSheet({
+  state,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  state: { fileName: string; error: string | null };
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (password: string) => void;
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  const [password, setPassword] = useState('');
+
+  return (
+    <BottomSheet
+      visible
+      onClose={onClose}
+      title="Password-protected PDF"
+      footer={
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.space.related }}>
+          <Button
+            label="Cancel"
+            variant="secondary"
+            disabled={busy}
+            onPress={onClose}
+            style={{ flexGrow: 1, flexBasis: 120 }}
+          />
+          <Button
+            label="Unlock & read"
+            loading={busy}
+            disabled={busy || password.trim().length === 0}
+            onPress={() => onSubmit(password)}
+            style={{ flexGrow: 2, flexBasis: 160 }}
+          />
+        </View>
+      }>
+      <View style={{ gap: d.space.block, paddingBottom: d.space.related }}>
+        <AppText variant="body" style={{ color: d.color.mutedInk }}>
+          {state.fileName} is locked. The password is used only to read it now — it is never stored, logged or sent
+          anywhere, and the PDF itself is not saved.
+        </AppText>
+        <InputField
+          label="PDF password"
+          value={password}
+          onChangeText={(value) => setPassword(value)}
+          placeholder="Enter the statement password"
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel="PDF password"
+          error={state.error}
+          editable={!busy}
+        />
+      </View>
+    </BottomSheet>
   );
 }
 
@@ -1050,6 +1357,7 @@ function ImportWizard({
   onDone,
   sheet,
   onSheet,
+  pdf,
   accounts,
   accountsError,
   categoriesError,
@@ -1060,7 +1368,7 @@ function ImportWizard({
   money,
 }: {
   mode: 'map' | 'preview' | 'done';
-  source: 'csv' | 'ofx';
+  source: 'csv' | 'ofx' | 'pdf';
   fileName: string | null;
   statementMeta: StatementMeta | null;
   headers: string[];
@@ -1083,6 +1391,17 @@ function ImportWizard({
   onDone: () => void;
   sheet: 'none' | 'account' | 'category' | 'mapping';
   onSheet: (sheet: 'none' | 'account' | 'category' | 'mapping') => void;
+  pdf: {
+    parsed: PdfParseResult;
+    detected: PdfDetectedLayout;
+    options: PdfParseOptions;
+    onOptions: (options: PdfParseOptions) => void;
+    layoutName: string;
+    onLayoutName: (name: string) => void;
+    appliedTemplateName: string | null;
+    pageCount: number;
+    lineCount: number;
+  } | null;
   accounts: { id: string; name: string; type: keyof typeof ACCOUNT_TYPE_LABELS }[];
   accountsError: Error | null;
   categoriesError: Error | null;
@@ -1138,7 +1457,9 @@ function ImportWizard({
           mode === 'map'
             ? source === 'ofx'
               ? 'Statement details'
-              : 'Map columns'
+              : source === 'pdf'
+                ? 'Confirm PDF columns'
+                : 'Map columns'
             : mode === 'preview'
               ? 'Preview import'
               : 'Import complete'
@@ -1147,7 +1468,9 @@ function ImportWizard({
           mode === 'map'
             ? source === 'ofx'
               ? `Step 2 of 4 · ${fileName ?? 'OFX / QFX statement'}`
-              : `Step 2 of 4 · ${headers.length} columns detected`
+              : source === 'pdf'
+                ? `Step 2 of 4 · ${fileName ?? 'PDF statement'}`
+                : `Step 2 of 4 · ${headers.length} columns detected`
             : mode === 'preview'
               ? 'Step 3 of 4 · Nothing is saved yet'
               : 'Your ledger has been updated'
@@ -1164,7 +1487,9 @@ function ImportWizard({
             <AppText variant="body" style={{ color: d.color.mutedInk }}>
               {source === 'ofx'
                 ? 'OFX and QFX statements are structured, so there are no columns to match. Check the statement details, choose the account it belongs to, then preview the rows.'
-                : 'Match each Wallnut field to a column from your file. Wallnut pre-filled the matches it recognised — adjust anything that looks wrong before continuing.'}
+                : source === 'pdf'
+                  ? 'The PDF was read on this device. Check the columns Wallnut recognised against the sample rows — adjust the options if something looks off, then preview the rows. Nothing is saved yet.'
+                  : 'Match each Wallnut field to a column from your file. Wallnut pre-filled the matches it recognised - adjust anything that looks wrong before continuing.'}
             </AppText>
           </View>
 
@@ -1203,6 +1528,8 @@ function ImportWizard({
                 message="Rows, dates and amounts are read from the statement automatically. Nothing is saved until you confirm in the review screen. The statement's closing balance is compared with your ledger."
               />
             </>
+          ) : source === 'pdf' && pdf ? (
+            <PdfColumnsPanel pdf={pdf} />
           ) : (
             <>
               <View style={{ gap: d.space.related }}>
@@ -1570,7 +1897,210 @@ const OFX_ACCOUNT_TYPE_NAMES: Record<string, string> = {
   CD: 'Certificate of deposit',
 };
 
-/** Factual summary of an OFX/QFX statement (account number masked to last 4). */
+/**
+ * PDF column confirmation (DESIGN.md §08 Wizard template). Shows what the
+ * on-device text extraction found, lets the user adjust the column reading,
+ * and previews the rows live before anything is staged.
+ */
+function PdfColumnsPanel({
+  pdf,
+}: {
+  pdf: {
+    parsed: PdfParseResult;
+    detected: PdfDetectedLayout;
+    options: PdfParseOptions;
+    onOptions: (options: PdfParseOptions) => void;
+    layoutName: string;
+    onLayoutName: (name: string) => void;
+    appliedTemplateName: string | null;
+    pageCount: number;
+    lineCount: number;
+  };
+}) {
+  const theme = useTheme();
+  const d = theme.design;
+  const layout = useDesignLayout();
+  const { parsed, detected, options, onOptions, layoutName, onLayoutName, appliedTemplateName, pageCount, lineCount } = pdf;
+  const sample = parsed.rows.slice(0, 6);
+  const columns = detected.columns;
+
+  return (
+    <View style={{ gap: layout.sectionGap }}>
+      {appliedTemplateName ? (
+        <InfoBanner
+          icon="bookmark-outline"
+          title={`Saved layout applied — ${appliedTemplateName}`}
+          message="Wallnut recognised this bank's header and reused the confirmed columns. You can still change the options below for this statement."
+        />
+      ) : null}
+
+      <Card>
+        <View style={{ gap: d.space.block }}>
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="section" style={{ color: d.color.ink }}>
+              Detected columns
+            </AppText>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              Read {lineCount} text line{lineCount === 1 ? '' : 's'} from {pageCount} page{pageCount === 1 ? '' : 's'} on this device.
+            </AppText>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+              {columns.map((label, index) => (
+                <View
+                  key={`${label}-${index}`}
+                  style={{
+                    paddingHorizontal: d.space.related,
+                    paddingVertical: d.space.micro,
+                    borderRadius: d.shape.chip,
+                    borderWidth: 1,
+                    borderColor: d.color.outline,
+                    backgroundColor: d.color.mutedSurface,
+                  }}>
+                  <AppText variant="meta" style={{ color: d.color.ink }}>
+                    {label}
+                  </AppText>
+                </View>
+              ))}
+            </View>
+            {parsed.header ? (
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                Header: “{parsed.header}”
+              </AppText>
+            ) : (
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                No table header was recognised — rows were matched by date and amount.
+              </AppText>
+            )}
+          </View>
+
+          <InputField
+            label="Layout name"
+            value={layoutName}
+            onChangeText={onLayoutName}
+            placeholder="e.g. HDFC Bank savings"
+          />
+
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Date order
+            </AppText>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+              {(
+                [
+                  ['dmy', 'Day / Month / Year'],
+                  ['mdy', 'Month / Day / Year'],
+                  ['ymd', 'Year / Month / Day'],
+                ] as const
+              ).map(([value, label]) => (
+                <Chip
+                  key={value}
+                  label={label}
+                  size="sm"
+                  selected={options.dateOrder === value}
+                  onPress={() => onOptions({ ...options, dateOrder: value })}
+                />
+              ))}
+            </View>
+          </View>
+
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Amount columns
+            </AppText>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+              <Chip
+                label="Separate debit & credit"
+                size="sm"
+                selected={options.amountStyle === 'debit-credit'}
+                onPress={() => onOptions({ ...options, amountStyle: 'debit-credit' })}
+              />
+              <Chip
+                label="One signed amount"
+                size="sm"
+                selected={options.amountStyle === 'signed'}
+                onPress={() => onOptions({ ...options, amountStyle: 'signed' })}
+              />
+            </View>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              With a running balance, Wallnut also checks the balance change on each row to tell debits from credits.
+            </AppText>
+          </View>
+
+          <View style={{ gap: d.space.tight }}>
+            <AppText variant="action" style={{ color: d.color.ink }}>
+              Balance column
+            </AppText>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+              <Chip
+                label="Statement has a running balance column"
+                size="sm"
+                selected={options.hasBalance}
+                onPress={() => onOptions({ ...options, hasBalance: !options.hasBalance })}
+              />
+            </View>
+            <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+              Used to confirm debit vs credit and to reconcile the closing balance with your ledger.
+            </AppText>
+          </View>
+        </View>
+      </Card>
+
+      {parsed.warnings.length > 0 ? (
+        <InfoBanner
+          tone="warning"
+          icon="alert-circle-outline"
+          title="Check these rows"
+          message={parsed.warnings.join(' ')}
+        />
+      ) : null}
+
+      <View style={{ gap: d.space.related }}>
+        <SectionHeader title={`Recognised rows (${parsed.rows.length})`} />
+        {sample.length === 0 ? (
+          <InfoBanner
+            tone="warning"
+            icon="information-circle-outline"
+            title="No transaction rows recognised"
+            message="Try changing the date order or amount columns above, or pick another PDF."
+          />
+        ) : (
+          <View>
+            {sample.map((row, index) => (
+              <React.Fragment key={`${row.line}-${index}`}>
+                {index > 0 ? <Divider /> : null}
+                <View style={{ paddingVertical: d.space.item }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: d.space.item }}>
+                    <View style={{ flex: 1, minWidth: 0, gap: d.space.micro }}>
+                      <AppText variant="row" numberOfLines={2} style={{ color: d.color.ink }}>
+                        {row.description}
+                      </AppText>
+                      <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                        {formatDayMonth(fromISODate(row.date) ?? new Date(row.date))} ·{' '}
+                        {row.direction === 'debit' ? 'Money out' : 'Money in'}
+                      </AppText>
+                    </View>
+                    <MoneyText amount={row.amount} variant="money" showSign tone="auto" />
+                  </View>
+                </View>
+              </React.Fragment>
+            ))}
+            {parsed.rows.length > sample.length ? (
+              <AppText variant="meta" style={{ color: d.color.mutedInk }}>
+                and {parsed.rows.length - sample.length} more row{parsed.rows.length - sample.length === 1 ? '' : 's'}.
+              </AppText>
+            ) : null}
+          </View>
+        )}
+      </View>
+
+      <InfoBanner
+        icon="lock-closed-outline"
+        message="The PDF is read on this device and the original file is never kept. Confirming the layout with Preview import saves it for this bank's next statement."
+      />
+    </View>
+  );
+}
+
+/** Factual summary of a statement file (account number masked to last 4). */
 function OfxStatementSummary({
   meta,
   fileName,
@@ -1609,7 +2139,10 @@ function OfxStatementSummary({
 
   return (
     <Card>
-      <SectionHeader title={`${meta.format === 'qfx' ? 'QFX' : 'OFX'} statement`} style={{ marginBottom: d.space.tight }} />
+      <SectionHeader
+        title={`${meta.format === 'pdf' ? 'PDF' : meta.format === 'qfx' ? 'QFX' : 'OFX'} statement`}
+        style={{ marginBottom: d.space.tight }}
+      />
       {fileName ? (
         <AppText variant="meta" style={{ color: d.color.mutedInk }}>
           {fileName}

@@ -421,17 +421,40 @@ export async function bulkDeleteTransactions(ids: string[]): Promise<void> {
   notifyDbChanged();
 }
 
+export interface ImportedTransactionSplit {
+  categoryId: string;
+  /** Unsigned portion of the transaction amount. */
+  amount: number;
+  note?: string | null;
+}
+
 /**
  * Bulk insert used by the import pipeline. Assumes rows are already validated
- * and fingerprinted; still updates balances atomically.
+ * and fingerprinted; still updates balances atomically. Optional per-row split
+ * allocations are written in the same SQL transaction.
  */
-export async function insertImportedTransactions(rows: Transaction[]): Promise<void> {
+export async function insertImportedTransactions(
+  rows: Transaction[],
+  splitsByTransaction?: Record<string, ImportedTransactionSplit[]>,
+): Promise<void> {
   if (rows.length === 0) return;
   const db = getDb();
   await db.transaction(async (tx) => {
     for (const row of rows) {
       await tx.insert(transactions).values(row);
       await balanceEffect(tx, row, 1);
+      const splits = splitsByTransaction?.[row.id];
+      if (splits && splits.length > 0 && !row.isTransfer) {
+        await tx.insert(transactionSplits).values(
+          splits.map((split) => ({
+            id: createId('spl'),
+            transactionId: row.id,
+            categoryId: split.categoryId,
+            amount: normalizeAmount(row.type === 'income' || row.type === 'refund' ? 'income' : 'expense', split.amount),
+            note: split.note ?? null,
+          })),
+        );
+      }
     }
   });
   notifyDbChanged();
