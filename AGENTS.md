@@ -48,6 +48,7 @@ Docs: https://docs.expo.dev/eas/index.md
 
 ## Rules
 
+- **No local APK / native builds (standing user rule):** never run `npx expo prebuild`, `scripts/build-apk.ps1`, Gradle, or any APK build on this machine. Verify changes with `npm run typecheck`, `npm test`, and the web preview (`npx expo export --platform web` → `node scripts/serve-web.mjs 8081` → the `scripts/verify-*.mjs` scripts). The user builds/ships the APK elsewhere.
 - **Release workflow (standing user rule):** only after finishing a **major feature / milestone**, push `development` and merge it into `main` — merging to `main` triggers the GitHub app-creation action (~22 minutes). Do **not** push/merge for minor features, fixes, chores or intermediate phases; keep those on `development` until a major milestone is complete. Never trigger the main build casually.
 - If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
