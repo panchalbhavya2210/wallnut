@@ -2,7 +2,7 @@ import { asc, desc, eq } from 'drizzle-orm';
 
 import { getDb } from '@/db/client';
 import { sandboxScenarios, type SandboxScenario } from '@/db/schema';
-import { getAccountGroupsSummary, listAccounts } from '@/services/accounts.service';
+import { getAccountGroupsSummary, isAccessibleCashAccount, listAccounts } from '@/services/accounts.service';
 import { getPeriodSummary } from '@/services/analytics.service';
 import { listBudgets } from '@/services/budgets.service';
 import { listCategories, rootCategoryId } from '@/services/categories.service';
@@ -126,11 +126,7 @@ export async function getSandboxBaseline(now = new Date()): Promise<SandboxBasel
   ]);
 
   const startingCash = accounts
-    .filter(
-      (account) =>
-        account.includeInTotalBalance &&
-        (account.type === 'bank' || account.type === 'cash' || account.type === 'savings' || account.type === 'wallet'),
-    )
+    .filter((account) => isAccessibleCashAccount(account))
     .reduce((sum, account) => sum + account.currentBalance, 0);
 
   const activeRecurring = recurring.filter((item) => item.isActive);
