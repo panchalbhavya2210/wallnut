@@ -70,6 +70,7 @@ const GROUPS: DestinationGroup[] = [
       { label: 'Merchant names', detail: 'Clean up how banks write shops', icon: 'storefront-outline', href: '/merchants', keywords: 'merchants aliases stores names normalise' },
       { label: 'Category trends', detail: 'Month-on-month by category', icon: 'bar-chart-outline', href: '/category-trends', keywords: 'category month over month monthly compare trends spending growth' },
       { label: 'Personal inflation', detail: 'Your own cost of living', icon: 'pulse-outline', href: '/inflation', keywords: 'inflation price increases cost of living basket receipts groceries' },
+      { label: 'Financial autopsy', detail: 'Why your savings moved', icon: 'compass-outline', href: '/autopsy', keywords: 'autopsy why savings changed variance month factor waterfall' },
       { label: 'Reports', icon: 'document-text-outline', href: '/reports', keywords: 'cash flow monthly review health summary' },
       { label: 'Financial Inbox', detail: 'What needs your attention', icon: 'mail-unread-outline', href: '/inbox', keywords: 'inbox attention review duplicates subscriptions suggestions unrestored' },
       { label: 'Review queue', icon: 'checkmark-done-outline', href: '/review', keywords: 'needs review duplicates uncategorised' },
