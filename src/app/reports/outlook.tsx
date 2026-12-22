@@ -31,16 +31,17 @@ export default function OutlookReportScreen() {
   const layout = useDesignLayout();
   const money = useMoney();
   const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
+  const emergencyReserve = useSettingsStore((state) => state.finance.emergencyReserve);
 
   const query = useQuery(async () => {
     const [safe, forecast, upcoming, accounts] = await Promise.all([
-      getSafeToSpend(monthStartDay),
-      getForecast(monthStartDay),
+      getSafeToSpend(monthStartDay, emergencyReserve),
+      getForecast(monthStartDay, emergencyReserve),
       getUpcoming(14),
       listAccounts(),
     ]);
     return { safe, forecast, upcoming, accounts };
-  }, [monthStartDay]);
+  }, [monthStartDay, emergencyReserve]);
 
   const data = query.data;
 
@@ -79,7 +80,7 @@ export default function OutlookReportScreen() {
                 <AppText variant="body" style={{ color: d.color.onFocal }}>
                   {money.hidden
                     ? 'Amounts hidden while privacy mode is on.'
-                    : `That works out to ${money.format(data.safe.perDay)}/day after upcoming bills, planned savings and budgets.`}
+                    : `That works out to ${money.format(data.safe.perDay)}/day after your reserve, upcoming bills, card dues, planned savings and budgets.`}
                 </AppText>
                 {!money.hidden && data.safe.available > 0 ? (
                   <View style={{ gap: d.space.tight }}>
@@ -112,7 +113,7 @@ export default function OutlookReportScreen() {
           {!money.hidden && data.safe.safe <= 0 ? (
             <InfoBanner
               tone="warning"
-              message="Available cash is fully set aside for upcoming bills, planned savings and budget commitments until the next income."
+              message="Available cash is fully set aside for your emergency reserve and commitments until the next income."
             />
           ) : null}
 
@@ -122,9 +123,23 @@ export default function OutlookReportScreen() {
                 label="Available cash"
                 value={<MoneyText amount={data.safe.available} variant="money" tone="neutral" showSign={false} />}
               />
+              {data.safe.expectedIncome > 0 ? (
+                <KeyValueRow
+                  label="Confirmed expected income"
+                  value={<MoneyText amount={data.safe.expectedIncome} variant="money" tone="positive" showSign />}
+                />
+              ) : null}
+              <KeyValueRow
+                label="Emergency reserve"
+                value={<MoneyText amount={-data.safe.emergencyReserve} variant="money" tone="negative" />}
+              />
               <KeyValueRow
                 label="Upcoming bills"
                 value={<MoneyText amount={-data.safe.upcomingBills} variant="money" tone="negative" />}
+              />
+              <KeyValueRow
+                label="Credit-card payments due"
+                value={<MoneyText amount={-data.safe.creditCardObligations} variant="money" tone="negative" />}
               />
               <KeyValueRow
                 label="Planned goal savings"

@@ -193,8 +193,10 @@ export async function seedDemoData(): Promise<void> {
       at: at(),
     });
 
-    /* Subscriptions (recurring) */
-    draft.push({ date: toISODate(dayIn(m, 10)), account: 'kotak', category: 'Subscriptions', amount: -649_00, type: 'expense', merchant: 'Netflix', at: at() });
+    /* Subscriptions (recurring) — Netflix raised its price this month, and the
+     * schedule still expects the old amount so subscription intelligence has a
+     * real unacknowledged increase to show. */
+    draft.push({ date: toISODate(dayIn(m, 10)), account: 'kotak', category: 'Subscriptions', amount: m === 0 ? -799_00 : -649_00, type: 'expense', merchant: 'Netflix', at: at() });
     draft.push({ date: toISODate(dayIn(m, 15)), account: 'kotak', category: 'Subscriptions', amount: -119_00, type: 'expense', merchant: 'Spotify', at: at() });
     draft.push({ date: toISODate(dayIn(m, 5)), account: 'icici', category: 'Fitness', amount: -1_299_00, type: 'expense', merchant: 'cult.fit', description: 'Gym membership', at: at() });
 
@@ -540,11 +542,12 @@ export async function seedDemoData(): Promise<void> {
     frequency: 'monthly';
     day: number;
     autoPost: boolean;
+    isSubscription?: boolean;
   }[] = [
     { merchant: 'Kotak Salary Credit', amount: 60_000_00, type: 'income', category: 'Salary', account: 'kotak', frequency: 'monthly', day: 1, autoPost: true },
     { merchant: 'Landlord', amount: 12_000_00, type: 'expense', category: 'Rent', account: 'kotak', frequency: 'monthly', day: 3, autoPost: true },
-    { merchant: 'Netflix', amount: 649_00, type: 'expense', category: 'Subscriptions', account: 'kotak', frequency: 'monthly', day: 10, autoPost: true },
-    { merchant: 'Spotify', amount: 119_00, type: 'expense', category: 'Subscriptions', account: 'kotak', frequency: 'monthly', day: 15, autoPost: true },
+    { merchant: 'Netflix', amount: 649_00, type: 'expense', category: 'Subscriptions', account: 'kotak', frequency: 'monthly', day: 10, autoPost: true, isSubscription: true },
+    { merchant: 'Spotify', amount: 119_00, type: 'expense', category: 'Subscriptions', account: 'kotak', frequency: 'monthly', day: 15, autoPost: true, isSubscription: true },
     { merchant: 'Airtel Postpaid', amount: 799_00, type: 'expense', category: 'Mobile', account: 'kotak', frequency: 'monthly', day: 12, autoPost: true },
     { merchant: 'ACT Fibernet', amount: 999_00, type: 'expense', category: 'Internet', account: 'kotak', frequency: 'monthly', day: 20, autoPost: true },
     { merchant: 'cult.fit', amount: 1_299_00, type: 'expense', category: 'Fitness', account: 'icici', frequency: 'monthly', day: 5, autoPost: true },
@@ -561,6 +564,7 @@ export async function seedDemoData(): Promise<void> {
       frequency: plan.frequency,
       nextDate: nextOccurrence(plan.day),
       autoPost: plan.autoPost,
+      isSubscription: plan.isSubscription ?? false,
     });
   }
 

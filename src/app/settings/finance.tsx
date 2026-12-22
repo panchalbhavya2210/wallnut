@@ -6,12 +6,12 @@ import { useTheme } from '@/theme/theme';
 import { ListGroup, ScreenHeader, ScrollScreen } from '@/components/ui/layout';
 import { AppText } from '@/components/ui/text';
 import { Chip, LinkRow, SegmentedControl, SettingSwitch } from '@/components/ui/controls';
-import { Field, PickerSheet, type PickerItem } from '@/components/ui/sheets';
+import { AmountField, Field, PickerSheet, type PickerItem } from '@/components/ui/sheets';
 import { useQuery } from '@/hooks/useQuery';
 import { useSettingsStore } from '@/stores/settings.store';
 import { listAccounts } from '@/services/accounts.service';
 import { buildCategoryTree, listCategories } from '@/services/categories.service';
-import { CURRENCIES, type CurrencyCode } from '@/utils/money';
+import { CURRENCIES, currencyInfo, type CurrencyCode } from '@/utils/money';
 
 const NONE_ID = '__none';
 
@@ -151,6 +151,17 @@ export default function FinanceSettings() {
                 />
               ))}
             </View>
+          </ControlBlock>
+        </ListGroup>
+
+        <ListGroup title="Safe to spend">
+          <ControlBlock helper="Protected buffer kept out of Safe to spend and the forecast warnings. Set 0 to turn it off.">
+            <AmountField
+              label="Emergency reserve"
+              valueMinor={finance.emergencyReserve}
+              onChangeMinor={(minor) => updateFinance('finance', { emergencyReserve: Math.max(0, minor) })}
+              currencySymbol={currencyInfo(general.currency).symbol.trim()}
+            />
           </ControlBlock>
         </ListGroup>
 

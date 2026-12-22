@@ -56,6 +56,8 @@ const GROUPS: DestinationGroup[] = [
       { label: 'Money owed', icon: 'people-outline', href: '/debts', keywords: 'lending debt loan borrowed person owed' },
       { label: 'Shared expenses', icon: 'people-circle-outline', href: '/shared', keywords: 'split splitwise group trip settle share bill' },
       { label: 'Recurring & subscriptions', icon: 'repeat-outline', href: '/recurring', keywords: 'bills planned payments subscription salary rent' },
+      { label: 'Subscriptions', detail: 'Yearly cost and price changes', icon: 'card-outline', href: '/subscriptions', keywords: 'subscriptions price increase yearly cost review duplicates lapsed' },
+      { label: 'Financial Sandbox', detail: 'What-if projections, ledger untouched', icon: 'flask-outline', href: '/sandbox', keywords: 'sandbox what if simulate scenario projection job loss loan purchase move city' },
       { label: 'Installments', icon: 'layers-outline', href: '/installments', keywords: 'emi monthly charges split purchase' },
       { label: 'Investments', icon: 'trending-up-outline', href: '/investments', keywords: 'portfolio stocks mutual funds gains' },
       { label: 'Shopping lists', icon: 'basket-outline', href: '/shopping', keywords: 'groceries shopping items prices list record' },

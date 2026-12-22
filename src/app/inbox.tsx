@@ -358,7 +358,9 @@ function labelForAction(action: InboxActionKind, item: InboxItem): string {
           ? 'View goal'
           : item.kind === 'import_review'
             ? 'Review'
-            : 'View';
+            : item.kind.startsWith('subscription_')
+              ? 'Review'
+              : 'View';
     case 'create_recurring':
       return 'Create schedule';
     case 'delete_transaction':

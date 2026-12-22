@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { router, useLocalSearchParams } from 'expo-router';
 
 import { useTheme } from '@/theme/theme';
 import { hexToRgba } from '@/theme/design';
@@ -48,20 +49,25 @@ export default function RecurringScreen() {
   const d = theme.design;
   const layout = useDesignLayout();
   const money = useMoney();
+  const params = useLocalSearchParams<{ edit?: string }>();
+  const handledEditRef = useRef<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<RecurringTransaction | null>(null);
   const [merchant, setMerchant] = useState('');
+  const [description, setDescription] = useState('');
   const [amount, setAmount] = useState(0);
   const [type, setType] = useState<'expense' | 'income' | 'transfer'>('expense');
   const [frequency, setFrequency] = useState<RecurringFrequency>('monthly');
   const [interval, setIntervalValue] = useState(1);
   const [nextDate, setNextDate] = useState(new Date());
+  const [endDate, setEndDate] = useState<Date | null>(null);
+  const [reminderDaysBefore, setReminderDaysBefore] = useState(3);
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [accountId, setAccountId] = useState<string | null>(null);
   const [transferAccountId, setTransferAccountId] = useState<string | null>(null);
   const [autoPost, setAutoPost] = useState(true);
   const [isSubscription, setIsSubscription] = useState(false);
-  const [picker, setPicker] = useState<'none' | 'category' | 'account' | 'transfer' | 'date'>('none');
+  const [picker, setPicker] = useState<'none' | 'category' | 'account' | 'transfer' | 'date' | 'endDate'>('none');
   const [formError, setFormError] = useState<string | null>(null);
 
   const query = useQuery(async () => {
@@ -127,11 +133,14 @@ export default function RecurringScreen() {
   const openEditor = (item: RecurringTransaction | null) => {
     setEditing(item);
     setMerchant(item?.merchant ?? '');
+    setDescription(item?.description ?? '');
     setAmount(item?.amount ?? 0);
     setType(item?.type ?? 'expense');
     setFrequency(item?.frequency ?? 'monthly');
     setIntervalValue(item?.interval ?? 1);
-    setNextDate(item?.nextDate ? new Date(item.nextDate) : new Date());
+    setNextDate(item?.nextDate ? fromISODate(item.nextDate) ?? new Date(item.nextDate) : new Date());
+    setEndDate(item?.endDate ? fromISODate(item.endDate) : null);
+    setReminderDaysBefore(item?.reminderDaysBefore ?? 3);
     setCategoryId(item?.categoryId ?? null);
     setAccountId(item?.accountId ?? null);
     setTransferAccountId(item?.transferAccountId ?? null);
@@ -140,6 +149,17 @@ export default function RecurringScreen() {
     setFormError(null);
     setEditorOpen(true);
   };
+
+  // Deep link from Subscriptions (`/recurring?edit=<id>`) opens that schedule once.
+  const editId = typeof params.edit === 'string' ? params.edit : Array.isArray(params.edit) ? params.edit[0] : undefined;
+  useEffect(() => {
+    if (!editId || !data || handledEditRef.current === editId) return;
+    const target = data.items.find((item) => item.id === editId);
+    if (!target) return;
+    handledEditRef.current = editId;
+    const timer = setTimeout(() => openEditor(target), 0);
+    return () => clearTimeout(timer);
+  }, [editId, data]);
 
   const save = async () => {
     setFormError(null);
@@ -150,13 +170,19 @@ export default function RecurringScreen() {
       if (type === 'transfer' && (!transferAccountId || transferAccountId === accountId)) {
         throw new Error('Choose a different destination account.');
       }
+      if (endDate && toISODate(endDate) < toISODate(nextDate)) {
+        throw new Error('End date must be on or after the next occurrence.');
+      }
       const payload = {
         merchant: merchant.trim(),
+        description: description.trim() ? description.trim() : null,
         amount,
         type,
         frequency,
         interval,
         nextDate: toISODate(nextDate),
+        endDate: endDate ? toISODate(endDate) : null,
+        reminderDaysBefore,
         categoryId: type === 'transfer' ? null : categoryId,
         accountId,
         transferAccountId: type === 'transfer' ? transferAccountId : null,
@@ -309,48 +335,56 @@ export default function RecurringScreen() {
           ) : null}
 
           {data && data.subscriptions.activeCount > 0 ? (
-            <ListGroup title="Subscriptions">
-              <KeyValueRow
-                label="Monthly total"
-                value={
-                  <Row gap="xs" align="baseline">
-                    <MoneyText amount={data.subscriptions.monthlyTotal} variant="money" tone="neutral" showSign={false} />
-                    <AppText variant="meta" tone="muted">
-                      /month
-                    </AppText>
-                  </Row>
-                }
+            <View style={{ gap: d.space.related }}>
+              <SectionHeader
+                title="Subscriptions"
+                actionLabel="Review"
+                onAction={() => router.push('/subscriptions' as never)}
               />
-              <KeyValueRow
-                label="Estimated annual cost"
-                value={
-                  <Row gap="xs" align="baseline">
-                    <AppText variant="meta" tone="muted">
-                      ≈
-                    </AppText>
-                    <MoneyText amount={data.subscriptions.annualTotal} variant="money" tone="neutral" showSign={false} />
-                    <AppText variant="meta" tone="muted">
-                      /year estimated
-                    </AppText>
-                  </Row>
-                }
-              />
-              {data.subscriptions.items.slice(0, 5).map((item) => (
-                <ListRow
-                  key={item.recurring.id}
-                  title={item.recurring.merchant}
-                  subtitle={`≈ ${money.format(item.annualAmount)}/year estimated`}
+              <ListGroup>
+                <KeyValueRow
+                  label="Monthly total"
                   value={
                     <Row gap="xs" align="baseline">
-                      <MoneyText amount={item.monthlyAmount} variant="money" tone="neutral" showSign={false} />
+                      <MoneyText amount={data.subscriptions.monthlyTotal} variant="money" tone="neutral" showSign={false} />
                       <AppText variant="meta" tone="muted">
                         /month
                       </AppText>
                     </Row>
                   }
                 />
-              ))}
-            </ListGroup>
+                <KeyValueRow
+                  label="Estimated annual cost"
+                  value={
+                    <Row gap="xs" align="baseline">
+                      <AppText variant="meta" tone="muted">
+                        ≈
+                      </AppText>
+                      <MoneyText amount={data.subscriptions.annualTotal} variant="money" tone="neutral" showSign={false} />
+                      <AppText variant="meta" tone="muted">
+                        /year estimated
+                      </AppText>
+                    </Row>
+                  }
+                />
+                {data.subscriptions.items.slice(0, 5).map((item) => (
+                  <ListRow
+                    key={item.recurring.id}
+                    title={item.recurring.merchant}
+                    subtitle={`≈ ${money.format(item.annualAmount)}/year estimated`}
+                    value={
+                      <Row gap="xs" align="baseline">
+                        <MoneyText amount={item.monthlyAmount} variant="money" tone="neutral" showSign={false} />
+                        <AppText variant="meta" tone="muted">
+                          /month
+                        </AppText>
+                      </Row>
+                    }
+                    onPress={() => router.push('/subscriptions' as never)}
+                  />
+                ))}
+              </ListGroup>
+            </View>
           ) : null}
 
           {data && data.calendar.length > 0 ? (
@@ -404,6 +438,7 @@ export default function RecurringScreen() {
           />
         </View>
         <Field label="Name" value={merchant} onChangeText={setMerchant} placeholder="e.g. Netflix" />
+        <Field label="Notes" value={description} onChangeText={setDescription} placeholder="Optional note" />
         <View style={{ gap: d.space.tight }}>
           <AppText variant="action" style={{ color: d.color.ink }}>
             Cadence
@@ -423,6 +458,38 @@ export default function RecurringScreen() {
           <Field label="Every N days" value={String(interval)} onChangeText={(value) => setIntervalValue(Number(value) || 1)} keyboardType="numeric" />
         ) : null}
         <PickerField label="Next date" value={formatDayMonth(nextDate)} onPress={() => setPicker('date')} />
+        <View style={{ gap: d.space.tight }}>
+          <PickerField
+            label="End date"
+            value={endDate ? formatDayMonth(endDate) : 'No end date'}
+            muted={!endDate}
+            onPress={() => setPicker('endDate')}
+          />
+          {endDate ? (
+            <Button
+              label="Remove end date"
+              variant="ghost"
+              onPress={() => setEndDate(null)}
+              accessibilityLabel="Remove end date"
+              style={{ alignSelf: 'flex-start' }}
+            />
+          ) : null}
+        </View>
+        <View style={{ gap: d.space.tight }}>
+          <AppText variant="action" style={{ color: d.color.ink }}>
+            Reminder
+          </AppText>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: d.size.chipGap }}>
+            {[0, 1, 3, 7].map((days) => (
+              <Chip
+                key={days}
+                label={days === 0 ? 'On the day' : `${days} day${days === 1 ? '' : 's'} before`}
+                selected={reminderDaysBefore === days}
+                onPress={() => setReminderDaysBefore(days)}
+              />
+            ))}
+          </View>
+        </View>
         <PickerField label="Account" value={accountName ?? 'Choose account'} muted={!accountName} onPress={() => setPicker('account')} />
         {type === 'transfer' ? (
           <PickerField label="Destination account" value={transferAccountName ?? 'Choose account'} muted={!transferAccountName} onPress={() => setPicker('transfer')} />
@@ -492,6 +559,16 @@ export default function RecurringScreen() {
         onSelect={setNextDate}
         title="Next occurrence"
       />
+      <DatePickerSheet
+        visible={picker === 'endDate'}
+        onClose={() => setPicker('none')}
+        value={endDate ?? nextDate}
+        onSelect={(date) => {
+          setEndDate(date);
+          setPicker('none');
+        }}
+        title="End date"
+      />
     </ScrollScreen>
   );
 }
@@ -530,6 +607,12 @@ function ScheduleRow({
     item.isSubscription ? 'subscription' : null,
     !item.autoPost ? 'confirm first' : null,
     item.type === 'transfer' ? 'transfer' : null,
+    item.endDate ? `ends ${formatDayMonth(fromISODate(item.endDate) ?? new Date(item.endDate))}` : null,
+    item.reminderDaysBefore !== 3
+      ? item.reminderDaysBefore === 0
+        ? 'remind on the day'
+        : `remind ${item.reminderDaysBefore} days before`
+      : null,
   ].filter(Boolean);
   const amountLabel = money.hidden ? 'Amount hidden' : money.format(signedAmount);
   const accessibilityLabel = `${item.merchant}, ${amountLabel}, next ${dateLabel}, ${cadence}${overdue ? ', overdue' : ''}${
@@ -570,6 +653,11 @@ function ScheduleRow({
             <AppText variant="meta" tone="muted">
               Next {dateLabel} · {cadence}
             </AppText>
+            {item.description ? (
+              <AppText variant="meta" tone="muted" numberOfLines={2}>
+                {item.description}
+              </AppText>
+            ) : null}
             {item.frequency === 'custom' ? (
               <Row gap="xs" align="baseline" wrap>
                 <AppText variant="meta" tone="muted">

@@ -7,9 +7,9 @@ import type { MerchantAlias } from '@/db/schema';
  */
 
 /** Longest matching pattern wins (e.g. "apollo pharmacy" beats "apollo"). */
-export function canonicalMerchant(raw: string, aliases: MerchantAlias[]): string {
+export function canonicalMerchant(raw: string, aliases: Pick<MerchantAlias, 'pattern' | 'displayName'>[]): string {
   const lower = raw.toLowerCase();
-  let best: MerchantAlias | null = null;
+  let best: Pick<MerchantAlias, 'pattern' | 'displayName'> | null = null;
   for (const alias of aliases) {
     if (lower.includes(alias.pattern) && (!best || alias.pattern.length > best.pattern.length)) {
       best = alias;
