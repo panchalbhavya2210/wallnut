@@ -15,7 +15,9 @@ import { PeriodPill } from './PeriodPicker';
 import { useChartColors } from '@/hooks/useChartColors';
 import { useChartSettings } from '@/hooks/useChartSettings';
 import { useQuery as useBaseQuery, type QueryOptions } from '@/hooks/useQuery';
-import { useMoney } from '@/hooks/useMoney';
+import { PRIVACY_MASK, useMoney } from '@/hooks/useMoney';
+import { useTimeCurrency } from '@/hooks/useTimeCurrency';
+import { workTimeForAmount } from '@/utils/time-currency';
 import { useTodayKey } from '@/hooks/useToday';
 import { useSettingsStore } from '@/stores/settings.store';
 import type { DbDomain } from '@/stores/db.store';
@@ -1582,6 +1584,57 @@ const DebtSummaryWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   );
 };
 
+const TimeCurrencyWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
+  const money = useMoney();
+  const monthStartDay = useSettingsStore((state) => state.general.monthStartDay);
+  const timeConfig = useTimeCurrency();
+  const { data, loading } = useQuery(
+    () => getPeriodSummary({ range: getPeriodRange('thisMonth', { monthStartDay }) }),
+    [monthStartDay],
+    { cacheKey: 'widget.timeCurrency', name: 'widget.timeCurrency' },
+  );
+  if (!timeConfig || loading || !data) {
+    return (
+      <WidgetCard title="Working time">
+        <WidgetLoading />
+      </WidgetCard>
+    );
+  }
+  if (!timeConfig.canCalculate) {
+    return (
+      <WidgetCard
+        title="Working time"
+        actionLabel="Set up"
+        onAction={() => onNavigate('/settings/time')}
+        onPress={() => onNavigate('/settings/time')}>
+        <AppText variant="caption" tone="muted">
+          Add income and work hours to convert spending into working time.
+        </AppText>
+      </WidgetCard>
+    );
+  }
+  const work = workTimeForAmount(data.totals.netExpense, timeConfig.effectiveHourlyRate);
+  const hidden = money.hidden;
+  return (
+    <WidgetCard
+      title="Working time"
+      actionLabel="Open"
+      onAction={() => onNavigate('/time')}
+      onPress={() => onNavigate('/time')}>
+      <View style={{ gap: 4 }}>
+        <AppText variant="numericMedium" tone={hidden ? 'muted' : 'primary'}>
+          {hidden ? PRIVACY_MASK : work?.compact ?? '0m'}
+        </AppText>
+        <AppText variant="caption" tone="muted">
+          {hidden
+            ? 'Amounts hidden'
+            : `of work this cycle · ${money.format(Math.round(timeConfig.effectiveHourlyRate))}/hour`}
+        </AppText>
+      </View>
+    </WidgetCard>
+  );
+};
+
 const SubscriptionsWidget: React.FC<WidgetProps> = ({ onNavigate }) => {
   const money = useMoney();
   const { data, loading } = useQuery(() => getSubscriptionSummary(), []);
@@ -1935,6 +1988,7 @@ const REGISTRY: Record<string, WidgetDefinition> = {
   goals: { type: 'goals', title: 'Goals', description: 'Savings goal progress', icon: 'flag-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: GoalsWidget },
   debt_summary: { type: 'debt_summary', title: 'Money Owed', description: 'Receivables and payables', icon: 'people-outline', defaultWidth: 'half', defaultHeight: 'compact', Component: DebtSummaryWidget },
   subscriptions: { type: 'subscriptions', title: 'Subscriptions', description: 'Monthly and annual subscription cost', icon: 'repeat-outline', defaultWidth: 'half', defaultHeight: 'compact', Component: SubscriptionsWidget },
+  time_currency: { type: 'time_currency', title: 'Working Time', description: 'This cycle’s spending in hours of work', icon: 'time-outline', defaultWidth: 'half', defaultHeight: 'compact', Component: TimeCurrencyWidget },
   insights: { type: 'insights', title: 'Insights', description: 'Deterministic observations from your data', icon: 'bulb-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: InsightsWidget },
   financial_health: { type: 'financial_health', title: 'Financial Health', description: 'Savings, reserves, commitments', icon: 'heart-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: FinancialHealthWidget },
   installments: { type: 'installments', title: 'Installments', description: 'Active installment plans', icon: 'layers-outline', defaultWidth: 'full', defaultHeight: 'medium', Component: InstallmentsWidget },

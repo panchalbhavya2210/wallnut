@@ -4,6 +4,7 @@ import type { AccentName } from '@/theme/colors';
 import type { CornerStyle } from '@/theme/radius';
 import type { PeriodPreset } from '@/utils/date';
 import type { CurrencyCode } from '@/utils/money';
+import type { TimeCurrencySettings } from '@/utils/time-currency';
 import type { PdfStatementTemplate } from '@/utils/pdf-statement';
 
 /**
@@ -200,6 +201,7 @@ export interface SettingsGroups {
   charts: ChartsSettings;
   dashboard: DashboardSettings;
   finance: FinanceSettings;
+  timeCurrency: TimeCurrencySettings;
   transactions: TransactionSettings;
   budgets: BudgetSettings;
   security: SecuritySettings;
@@ -264,6 +266,15 @@ export const DEFAULT_SETTINGS: SettingsGroups = {
     excludeTransfersFromSpending: true,
     autoPostRecurring: true,
     emergencyReserve: 0,
+  },
+  timeCurrency: {
+    enabled: true,
+    autoIncome: true,
+    monthlyIncome: 0,
+    workingDaysPerMonth: 22,
+    workingHoursPerDay: 8,
+    commutingHoursPerDay: 0,
+    workRelatedExpenses: 0,
   },
   transactions: {
     rememberMerchant: true,

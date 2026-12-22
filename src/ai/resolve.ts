@@ -10,8 +10,10 @@ import { getDebtOverview } from '@/services/debts.service';
 import { isSpendable, listAccounts } from '@/services/accounts.service';
 import { getUpcoming } from '@/services/recurring.service';
 import { getGoalsProgress } from '@/services/goals.service';
+import { resolveTimeCurrencyConfig } from '@/services/time-currency.service';
 import { getPeriodRange, previousRange, toISODate, type DateRange } from '@/utils/date';
-import { formatPercent } from '@/utils/money';
+import { formatMoney, formatPercent } from '@/utils/money';
+import { workTimeForAmount } from '@/utils/time-currency';
 
 import { computeAffordability, type AffordabilityResult } from './affordability';
 import { toMajor } from './context';
@@ -204,13 +206,27 @@ export async function resolveIntent(intent: FinanceIntent, options: ResolverOpti
 
 export interface AffordabilityResolution {
   fact: string;
-  data: AffordabilityResult & { liquidCash: number; upcoming: number; projectedRemaining: number; creditCardDue: number; savingsCommitments: number };
+  data: AffordabilityResult & {
+    liquidCash: number;
+    upcoming: number;
+    projectedRemaining: number;
+    creditCardDue: number;
+    savingsCommitments: number;
+    workingTime: {
+      totalMinutes: number;
+      hours: number;
+      minutes: number;
+      compact: string;
+      long: string;
+      hourlyRate: number;
+    } | null;
+  };
 }
 
 /** Gathers every input for the pure affordability maths. */
 export async function resolveAffordability(purchaseMinor: number, monthStartDay: number): Promise<AffordabilityResolution> {
   const range = getPeriodRange('thisMonth', { monthStartDay });
-  const [summary, previousSummary, pace, upcoming, netWorth, accounts, goals] = await Promise.all([
+  const [summary, previousSummary, pace, upcoming, netWorth, accounts, goals, timeCurrency] = await Promise.all([
     getPeriodSummary({ range }),
     getPeriodSummary({ range: previousRange(range) }),
     getSpendingVelocity({ range }),
@@ -218,7 +234,10 @@ export async function resolveAffordability(purchaseMinor: number, monthStartDay:
     getNetWorthSummary(),
     listAccounts(),
     getGoalsProgress(),
+    resolveTimeCurrencyConfig().catch(() => null),
   ]);
+  const workTime =
+    timeCurrency?.canCalculate ? workTimeForAmount(purchaseMinor, timeCurrency.effectiveHourlyRate) : null;
 
   const liquidCash = netWorth.accounts
     .filter((account) => account.includeInTotalBalance && isSpendable(account.type))
@@ -253,8 +272,13 @@ export async function resolveAffordability(purchaseMinor: number, monthStartDay:
         ? 'fits but would tighten your buffer'
         : 'does not fit your current buffer';
 
+  const workTimeFact =
+    workTime && timeCurrency
+      ? ` At ${formatMoney(Math.round(timeCurrency.effectiveHourlyRate), { decimals: 'auto' })}/hour, that equals about ${workTime.long} of work.`
+      : '';
+
   return {
-    fact: `A ₹${toMajor(purchaseMinor).toLocaleString('en-IN')} purchase ${verdictLine}: your buffer drops from ₹${toMajor(result.bufferBefore).toLocaleString('en-IN')} to ₹${toMajor(result.bufferAfter).toLocaleString('en-IN')} (${result.bufferReducedPercent}% of the buffer, ${result.shareOfMonthlySpend}% of an average month).`,
+    fact: `A ₹${toMajor(purchaseMinor).toLocaleString('en-IN')} purchase ${verdictLine}: your buffer drops from ₹${toMajor(result.bufferBefore).toLocaleString('en-IN')} to ₹${toMajor(result.bufferAfter).toLocaleString('en-IN')} (${result.bufferReducedPercent}% of the buffer, ${result.shareOfMonthlySpend}% of an average month).${workTimeFact}`,
     data: {
       ...result,
       liquidCash: toMajor(liquidCash),
@@ -262,6 +286,15 @@ export async function resolveAffordability(purchaseMinor: number, monthStartDay:
       projectedRemaining: toMajor(projectedRemaining),
       creditCardDue: toMajor(creditCardDue),
       savingsCommitments: toMajor(savingsCommitments),
+      workingTime:
+        workTime && timeCurrency
+          ? {
+              ...workTime.duration,
+              compact: workTime.compact,
+              long: workTime.long,
+              hourlyRate: toMajor(Math.round(timeCurrency.effectiveHourlyRate)),
+            }
+          : null,
     },
   };
 }
